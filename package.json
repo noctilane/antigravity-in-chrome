@@ -1,0 +1,21 @@
+{
+  "name": "antigravity-in-chrome",
+  "version": "0.1.0",
+  "description": "Claude-in-Chrome style browser automation extension, native/WebSocket bridge, MCP server, and skill for Google Antigravity.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "antigravity-in-chrome-mcp": "./src/mcp/cli.mjs",
+    "antigravity-in-chrome-host": "./src/bridge/native-host.mjs"
+  },
+  "scripts": {
+    "start": "node ./src/mcp/cli.mjs",
+    "test": "node --test test/*.test.mjs",
+    "test:coverage": "node --test --experimental-test-coverage test/*.test.mjs",
+    "install:host": "node ./scripts/install-host.mjs",
+    "install:plugin": "node ./scripts/install-plugin.mjs"
+  }
+}
