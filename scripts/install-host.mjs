@@ -52,7 +52,7 @@ export function installNativeHost({
     return { uninstalled: true, removed };
   }
 
-  fs.mkdirSync(wrapperDir, { recursive: true });
+  fs.mkdirSync(wrapperDir, { recursive: true, mode: 0o700 });
   const wrapperScript = `#!/bin/sh\nexec "${nodePath}" "${hostEntryPath}" "$@"\n`;
   fs.writeFileSync(wrapperPath, wrapperScript, { mode: 0o755 });
 

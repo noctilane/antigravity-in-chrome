@@ -51,11 +51,7 @@ const BLOCKED_SCHEMES = [
   'javascript:',
 ];
 
-const BLOCKED_HOSTS = new Set([
-  'chromewebstore.google.com',
-  'accounts.google.com', // only blocked when explicitly configured, wait: keep webstore only by default!
-]);
-BLOCKED_HOSTS.delete('accounts.google.com');
+const BLOCKED_HOSTS = new Set(['chromewebstore.google.com']);
 
 export function isRestrictedUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return false;

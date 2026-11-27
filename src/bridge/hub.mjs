@@ -239,20 +239,44 @@ export class BridgeHub extends EventEmitter {
         return;
       }
 
+      const MAX_RPC_BODY_BYTES = 64 * 1024 * 1024;
       const chunks = [];
-      req.on('data', (c) => chunks.push(c));
+      let totalBytes = 0;
+      let aborted = false;
+      req.on('error', () => {
+        aborted = true;
+      });
+      req.on('data', (c) => {
+        if (aborted) return;
+        totalBytes += c.length;
+        if (totalBytes > MAX_RPC_BODY_BYTES) {
+          aborted = true;
+          if (!res.writableEnded && !res.destroyed) {
+            res.writeHead(413, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: 'RPC payload too large' }));
+          }
+          req.destroy();
+          return;
+        }
+        chunks.push(c);
+      });
       req.on('end', async () => {
+        if (aborted) return;
         try {
           const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
           const result = await this.callExtension(payload.method, payload.params, {
             timeoutMs: payload.timeoutMs,
             waitForExtensionMs: payload.waitForExtensionMs,
           });
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ ok: true, result }));
+          if (!res.writableEnded && !res.destroyed) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: true, result }));
+          }
         } catch (err) {
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ ok: false, error: err.message || String(err) }));
+          if (!res.writableEnded && !res.destroyed) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: err.message || String(err) }));
+          }
         }
       });
       return;

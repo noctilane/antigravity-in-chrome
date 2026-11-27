@@ -210,8 +210,10 @@ export class WsConnection extends EventEmitter {
       if (this.readyState === 1) {
         this.readyState = 3;
         try {
-          this.socket.write(encodeWsFrame(OPCODE_CLOSE, payload.subarray(0, 2), { mask: this.isClient }));
-          this.socket.end();
+          this.socket.write(encodeWsFrame(OPCODE_CLOSE, payload.subarray(0, 2), { mask: this.isClient }), () => {
+            this.socket.end();
+            setTimeout(() => this.socket.destroy(), 20).unref?.();
+          });
         } catch {
           this.socket.destroy();
         }
