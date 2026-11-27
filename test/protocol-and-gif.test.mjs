@@ -137,3 +137,57 @@ test('PNG decoder and GIF89a encoder produce valid multi-frame animated GIF', ()
   assert.equal(gif.readUInt16LE(8), 32);
   assert.equal(gif[gif.length - 1], 0x3b);
 });
+
+test('WebSocket upgrade never drops frames sent together with (or right after) the handshake', async () => {
+  const { default: http } = await import('node:http');
+  const { upgradeToWebSocket, connectWebSocket, encodeWsFrame } = await import('../src/shared/ws.mjs');
+  const server = http.createServer();
+  const upgraded = new Set(); // upgraded sockets are not tracked by server.close()
+  server.on('upgrade', (req, socket, head) => {
+    upgraded.add(socket);
+    const conn = upgradeToWebSocket(req, socket, head);
+    // Two frames written immediately after 101: likely to land in the client's `head`
+    // or in the socket buffer before the caller's await continuation runs.
+    conn.send({ n: 1 });
+    conn.send({ n: 2 });
+    conn.on('message', (raw) => conn.send({ echo: JSON.parse(raw.toString('utf8')).n }));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    for (let i = 0; i < 20; i++) {
+      const client = await connectWebSocket(`ws://127.0.0.1:${server.address().port}/ws`);
+      const got = [];
+      await new Promise((resolve) => {
+        client.on('message', (raw) => {
+          got.push(JSON.parse(raw.toString('utf8')));
+          if (got.length === 2) client.send({ n: 3 });
+          if (got.length === 3) resolve();
+        });
+      });
+      assert.deepEqual(got, [{ n: 1 }, { n: 2 }, { echo: 3 }]);
+      client.close();
+    }
+    // Server side: client frame pipelined in the upgrade request's head
+    const net = await import('node:net');
+    const crypto = await import('node:crypto');
+    const sock = net.connect(server.address().port, '127.0.0.1');
+    await new Promise((r) => sock.once('connect', r));
+    const key = crypto.randomBytes(16).toString('base64');
+    sock.write(
+      `GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+    );
+    sock.write(encodeWsFrame(0x1, JSON.stringify({ n: 7 }), { mask: true }));
+    const data = await new Promise((resolve) => {
+      let buf = Buffer.alloc(0);
+      sock.on('data', (c) => {
+        buf = Buffer.concat([buf, c]);
+        if (buf.includes('"echo":7')) resolve(buf.toString('latin1'));
+      });
+    });
+    assert.match(data, /"echo":7/);
+    sock.destroy();
+  } finally {
+    for (const sock of upgraded) sock.destroy();
+    await new Promise((r) => server.close(r));
+  }
+});

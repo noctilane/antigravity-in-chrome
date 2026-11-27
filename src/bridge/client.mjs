@@ -74,6 +74,9 @@ export class BridgeClient {
       host: options.host,
       port: options.port,
       listenTcp: options.listenTcp ?? true,
+      pairingKey: options.pairingKey,
+      pairingKeyPath: options.pairingKeyPath,
+      allowedExtensionIds: options.allowedExtensionIds,
       unref: options.unref ?? true,
     };
     this.waitForExtensionMs = options.waitForExtensionMs ?? 1500;
@@ -100,6 +103,7 @@ export class BridgeClient {
         host: state.host,
         port: state.port,
         path: '/health',
+        headers: { 'x-agy-bridge-token': state.token },
         timeoutMs: 1200,
       });
       return res.statusCode === 200 && res.data?.ok === true;

@@ -5,18 +5,60 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
-import { DEFAULT_BRIDGE_HOST, DEFAULT_BRIDGE_PORT } from '../shared/constants.mjs';
+import {
+  computeClientProof,
+  computeServerProof,
+  isLocalHostHeader,
+  isLoopbackAddress,
+  isLoopbackHost,
+  isValidPairingKey,
+  loadOrCreatePairingKey,
+  safeEqualString,
+} from '../shared/bridge-auth.mjs';
+import { DEFAULT_BRIDGE_HOST, DEFAULT_BRIDGE_PORT, DEFAULT_EXTENSION_ID } from '../shared/constants.mjs';
 import { upgradeToWebSocket } from '../shared/ws.mjs';
+
+export function getAllowedExtensionIds() {
+  const fromEnv = (process.env.AGY_CHROME_EXTENSION_IDS || '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean);
+  return [DEFAULT_EXTENSION_ID, ...fromEnv];
+}
 
 export function getDefaultBridgePaths() {
   const baseDir =
     process.env.AGY_CHROME_STATE_DIR || path.join(os.homedir(), '.antigravity-in-chrome');
   const stateFilePath = path.join(baseDir, 'bridge.json');
-  const ipcSocketPath =
-    process.platform === 'win32'
-      ? null
-      : path.join(os.tmpdir(), `agy-chrome-${process.getuid?.() ?? 'user'}.sock`);
-  return { baseDir, stateFilePath, ipcSocketPath };
+  const pairingKeyPath = path.join(baseDir, 'pairing.key');
+  return { baseDir, stateFilePath, pairingKeyPath, ipcSocketPath: getDefaultIpcSocketPath(baseDir) };
+}
+
+// sun_path is 104 bytes on macOS and 108 on Linux (including the NUL terminator).
+const MAX_SOCKET_PATH = 100;
+
+export function getDefaultIpcSocketPath(baseDir, { platform = process.platform, env = process.env } = {}) {
+  if (platform === 'win32') return null;
+  const legacy = path.join(os.tmpdir(), `agy-chrome-${process.getuid?.() ?? 'user'}.sock`);
+  // macOS tmpdir is already a per-user 0700 directory. On Linux /tmp is shared, so prefer a
+  // private 0700 directory to avoid the window between listen() and chmod().
+  if (platform !== 'linux') return legacy;
+  const candidates = [
+    env.XDG_RUNTIME_DIR ? path.join(env.XDG_RUNTIME_DIR, 'antigravity-in-chrome', 'hub.sock') : null,
+    path.join(baseDir, 'hub.sock'),
+  ].filter(Boolean);
+  return candidates.find((p) => Buffer.byteLength(p) <= MAX_SOCKET_PATH) ?? legacy;
+}
+
+function ensurePrivateDir(dir) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (dir !== os.tmpdir()) {
+    try {
+      fs.chmodSync(dir, 0o700);
+    } catch {
+      // ignore on filesystems without POSIX modes
+    }
+  }
 }
 
 export class BridgeHub extends EventEmitter {
@@ -24,11 +66,24 @@ export class BridgeHub extends EventEmitter {
     super();
     const defaults = getDefaultBridgePaths();
     this.host = options.host ?? DEFAULT_BRIDGE_HOST;
+    if (!isLoopbackHost(this.host)) {
+      throw new Error(`Refusing to bind bridge to non-loopback host "${this.host}"`);
+    }
     this.port = options.port ?? Number(process.env.AGY_CHROME_PORT || DEFAULT_BRIDGE_PORT);
     this.stateFilePath = options.stateFilePath ?? defaults.stateFilePath;
     this.ipcSocketPath = options.ipcSocketPath !== undefined ? options.ipcSocketPath : defaults.ipcSocketPath;
     this.listenTcp = options.listenTcp ?? true;
     this.token = options.token ?? crypto.randomBytes(24).toString('hex');
+    this.pairingKey = options.pairingKey ?? null;
+    this.pairingKeyPath =
+      options.pairingKeyPath ??
+      (this.stateFilePath ? path.join(path.dirname(this.stateFilePath), 'pairing.key') : defaults.pairingKeyPath);
+    this.allowedExtensionOrigins = new Set(
+      (options.allowedExtensionIds ?? getAllowedExtensionIds()).map((id) => `chrome-extension://${id}`),
+    );
+    this.authTimeoutMs = options.authTimeoutMs ?? 5000;
+    this.maxPendingAuth = options.maxPendingAuth ?? 8;
+    this._pendingAuthConns = new Set();
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 20_000;
     this.defaultTimeoutMs = options.defaultTimeoutMs ?? 90_000;
     this.unrefTimers = options.unref ?? false;
@@ -49,11 +104,17 @@ export class BridgeHub extends EventEmitter {
   }
 
   async start() {
+    if (!this.pairingKey && this.pairingKeyPath) {
+      this.pairingKey = loadOrCreatePairingKey(this.pairingKeyPath);
+    }
+    if (this.pairingKey && !isValidPairingKey(this.pairingKey)) {
+      throw new Error('Invalid bridge pairing key (expected 64 hex chars)');
+    }
     const handler = (req, res) => this._handleHttp(req, res);
     const upgradeHandler = (req, socket, head) => this._handleUpgrade(req, socket, head);
 
     if (this.ipcSocketPath) {
-      fs.mkdirSync(path.dirname(this.ipcSocketPath), { recursive: true });
+      ensurePrivateDir(path.dirname(this.ipcSocketPath));
       try {
         fs.unlinkSync(this.ipcSocketPath);
       } catch {
@@ -127,14 +188,37 @@ export class BridgeHub extends EventEmitter {
 
   _writeStateFile() {
     if (!this.stateFilePath) return;
-    fs.mkdirSync(path.dirname(this.stateFilePath), { recursive: true });
+    ensurePrivateDir(path.dirname(this.stateFilePath));
     const tmpFile = `${this.stateFilePath}.${process.pid}.tmp`;
     fs.writeFileSync(tmpFile, JSON.stringify(this.getState(), null, 2), { mode: 0o600 });
     fs.renameSync(tmpFile, this.stateFilePath);
   }
 
+  _isTrustedLocalRequest(req) {
+    // TCP peers must be loopback; Unix socket / in-process peers have no remoteAddress.
+    const addr = req.socket?.remoteAddress;
+    if (addr && !isLoopbackAddress(addr)) return false;
+    // Reject DNS-rebinding attempts (attacker hostname resolving to 127.0.0.1).
+    return isLocalHostHeader(req.headers.host);
+  }
+
+  _isNativeHostToken(req) {
+    return safeEqualString(req.headers['x-agy-bridge-token'], this.token);
+  }
+
   _handleHttp(req, res) {
+    if (!this._isTrustedLocalRequest(req)) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Forbidden: bridge accepts local agents only' }));
+      return;
+    }
+
     if (req.method === 'GET' && req.url === '/health') {
+      if (req.headers.origin || !this._isNativeHostToken(req)) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Unauthorized bridge token' }));
+        return;
+      }
       const body = JSON.stringify({
         ok: true,
         pid: process.pid,
@@ -148,7 +232,8 @@ export class BridgeHub extends EventEmitter {
     }
 
     if (req.method === 'POST' && req.url === '/rpc') {
-      if (req.headers['x-agy-bridge-token'] !== this.token) {
+      // Agent CLIs never send Origin; browsers always do on cross-origin POST.
+      if (req.headers.origin || !this._isNativeHostToken(req)) {
         res.writeHead(401, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: 'Unauthorized bridge token' }));
         return;
@@ -178,19 +263,89 @@ export class BridgeHub extends EventEmitter {
   }
 
   _handleUpgrade(req, socket, head) {
+    if (!this._isTrustedLocalRequest(req) || req.url !== '/ws') {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    const isNativeHost = this._isNativeHostToken(req);
     const conn = upgradeToWebSocket(req, socket, head, {
-      verifyOrigin: (origin, upgradeReq) => {
-        if (upgradeReq.headers['x-agy-bridge-token'] === this.token) return true;
-        return origin.startsWith('chrome-extension://');
-      },
+      verifyOrigin: (origin) => isNativeHost || this.allowedExtensionOrigins.has(origin),
     });
     if (!conn) return;
 
-    const transport = req.headers['x-agy-role'] === 'native-host' ? 'native-messaging' : 'websocket';
-    this._attachExtensionConnection(conn, {
-      transport,
-      origin: req.headers.origin || 'native-host',
+    if (isNativeHost) {
+      this._attachExtensionConnection(conn, { transport: 'native-messaging', origin: 'native-host' });
+      return;
+    }
+    this._authenticateExtensionConnection(conn, req.headers.origin);
+  }
+
+  /**
+   * Mutual HMAC challenge-response over the shared pairing key. Until it succeeds the
+   * connection is never routed commands and cannot replace the active extension link.
+   */
+  _authenticateExtensionConnection(conn, origin) {
+    if (!this.pairingKey) {
+      conn.close(4401, 'Bridge pairing key not configured');
+      return;
+    }
+    if (this._pendingAuthConns.size >= this.maxPendingAuth) {
+      conn.close(1013, 'Too many pending bridge handshakes');
+      return;
+    }
+    this._pendingAuthConns.add(conn);
+    const serverNonce = crypto.randomBytes(24).toString('hex');
+    let done = false;
+    const fail = (reason) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      this._pendingAuthConns.delete(conn);
+      conn.off('message', onMessage);
+      // close() flushes the 4401 frame, then ends and destroys the socket itself.
+      try {
+        conn.close(4401, reason);
+      } catch {
+        conn.socket?.destroy();
+      }
+      this.emit('extension:auth-failed', { origin, reason });
+    };
+    const timer = setTimeout(() => fail('Authentication timeout'), this.authTimeoutMs);
+    if (this.unrefTimers) timer.unref();
+
+    const onMessage = (raw) => {
+      let msg;
+      try {
+        msg = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8'));
+      } catch {
+        fail('Malformed auth message');
+        return;
+      }
+      if (msg?.type !== 'auth_response' || typeof msg.clientNonce !== 'string' || msg.clientNonce.length < 32) {
+        fail('Expected auth_response');
+        return;
+      }
+      const expected = computeClientProof(this.pairingKey, serverNonce, msg.clientNonce);
+      if (!safeEqualString(msg.proof, expected)) {
+        fail('Invalid pairing proof');
+        return;
+      }
+      done = true;
+      clearTimeout(timer);
+      this._pendingAuthConns.delete(conn);
+      conn.off('message', onMessage);
+      conn.send({ type: 'auth_ok', serverProof: computeServerProof(this.pairingKey, serverNonce, msg.clientNonce) });
+      this._attachExtensionConnection(conn, { transport: 'websocket', origin });
+    };
+    conn.on('message', onMessage);
+    conn.on('close', () => {
+      done = true;
+      clearTimeout(timer);
+      this._pendingAuthConns.delete(conn);
     });
+    conn.send({ type: 'auth_challenge', serverNonce });
   }
 
   _attachExtensionConnection(conn, meta) {
@@ -216,7 +371,10 @@ export class BridgeHub extends EventEmitter {
       }
 
       if (msg.type === 'hello') {
-        this._extensionMeta = { ...this._extensionMeta, ...msg.meta };
+        const version = msg.meta?.extensionVersion;
+        if (typeof version === 'string' && version.length <= 32) {
+          this._extensionMeta = { ...this._extensionMeta, extensionVersion: version };
+        }
         conn.send({ type: 'hello_ack', serverPid: process.pid });
         return;
       }
@@ -308,6 +466,15 @@ export class BridgeHub extends EventEmitter {
     this._closed = true;
     if (this._heartbeatTimer) clearInterval(this._heartbeatTimer);
     this._rejectAllPending('Bridge hub shutting down');
+    for (const conn of this._pendingAuthConns) {
+      try {
+        conn.close(1001, 'Server shutting down');
+      } catch {
+        // ignore
+      }
+      conn.socket?.destroy();
+    }
+    this._pendingAuthConns.clear();
 
     if (this._extensionConn) {
       const sock = this._extensionConn.socket;

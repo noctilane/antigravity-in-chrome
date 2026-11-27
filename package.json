@@ -16,6 +16,7 @@
     "test": "node --test --test-concurrency=1 test/*.test.mjs",
     "test:coverage": "node --test --test-concurrency=1 --experimental-test-coverage test/*.test.mjs",
     "install:host": "node ./scripts/install-host.mjs",
-    "install:plugin": "node ./scripts/install-plugin.mjs"
+    "install:plugin": "node ./scripts/install-plugin.mjs",
+    "pairing-key": "node ./scripts/pairing-key.mjs"
   }
 }

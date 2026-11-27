@@ -48,6 +48,17 @@ export function encodeWsFrame(opcode, payload, { mask = false, fin = true } = {}
   return frame;
 }
 
+// Keeps the socket paused (adding a 'data' listener does not resume an explicitly paused
+// stream) until the caller has attached its 'message' listeners, then replays `head`.
+function startDeferred(conn, head) {
+  if (head && head.length > 0) conn._buffer = Buffer.from(head);
+  setImmediate(() => {
+    if (conn.readyState === 3) return;
+    conn._onData(Buffer.alloc(0));
+    conn.socket.resume();
+  });
+}
+
 export class WsConnection extends EventEmitter {
   constructor(socket, { isClient = false, maxPayloadBytes = 64 * 1024 * 1024 } = {}) {
     super();
@@ -252,10 +263,9 @@ export function upgradeToWebSocket(req, socket, head, options = {}) {
     ].join('\r\n'),
   );
 
+  socket.pause();
   const conn = new WsConnection(socket, { isClient: false, maxPayloadBytes: options.maxPayloadBytes });
-  if (head && head.length > 0) {
-    conn._onData(head);
-  }
+  startDeferred(conn, head);
   return conn;
 }
 
@@ -290,11 +300,10 @@ export function connectWebSocket(urlString, { socketPath, createConnection, head
         reject(new Error('Invalid Sec-WebSocket-Accept header'));
         return;
       }
+      socket.pause();
       const conn = new WsConnection(socket, { isClient: true, maxPayloadBytes });
-      if (head && head.length > 0) {
-        conn._onData(head);
-      }
       resolve(conn);
+      startDeferred(conn, head);
     });
 
     req.once('response', (res) => {
