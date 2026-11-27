@@ -13,8 +13,8 @@
   },
   "scripts": {
     "start": "node ./src/mcp/cli.mjs",
-    "test": "node --test test/*.test.mjs",
-    "test:coverage": "node --test --experimental-test-coverage test/*.test.mjs",
+    "test": "node --test --test-concurrency=1 test/*.test.mjs",
+    "test:coverage": "node --test --test-concurrency=1 --experimental-test-coverage test/*.test.mjs",
     "install:host": "node ./scripts/install-host.mjs",
     "install:plugin": "node ./scripts/install-plugin.mjs"
   }
