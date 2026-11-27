@@ -106,9 +106,25 @@
       };
     }
 
+    const safeRegex = (pattern) => {
+      if (!pattern) return null;
+      try {
+        return new RegExp(pattern, 'i');
+      } catch {
+        const escaped = String(pattern).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return new RegExp(escaped, 'i');
+      }
+    };
+
+    const takeTail = (arr, limit) => {
+      const n = Number(limit);
+      if (Number.isFinite(n) && n <= 0) return [];
+      return arr.slice(-(Number.isFinite(n) ? n : 100));
+    };
+
     return {
       readConsole({ pattern, onlyErrors = false, limit = 100, clear = false } = {}) {
-        const regex = pattern ? new RegExp(pattern, 'i') : null;
+        const regex = safeRegex(pattern);
         const filtered = consoleLogs.filter((entry) => {
           if (onlyErrors && !['error', 'exception', 'unhandledrejection'].includes(entry.level)) {
             return false;
@@ -116,15 +132,15 @@
           if (regex && !regex.test(entry.text)) return false;
           return true;
         });
-        const sliced = filtered.slice(-limit);
+        const sliced = takeTail(filtered, limit);
         if (clear) consoleLogs.length = 0;
         return { count: sliced.length, messages: sliced };
       },
 
       readNetwork({ urlPattern, limit = 100, clear = false } = {}) {
-        const regex = urlPattern ? new RegExp(urlPattern, 'i') : null;
+        const regex = safeRegex(urlPattern);
         const filtered = networkLogs.filter((entry) => !regex || regex.test(entry.url));
-        const sliced = filtered.slice(-limit);
+        const sliced = takeTail(filtered, limit);
         if (clear) networkLogs.length = 0;
         return { count: sliced.length, requests: sliced };
       },

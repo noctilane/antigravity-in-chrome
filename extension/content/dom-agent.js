@@ -234,8 +234,10 @@
 
       const tag = getTag(el);
       if (tag === 'input' || tag === 'textarea') {
+        const type = (el.getAttribute?.('type') || el.type || '').toLowerCase();
+        const fallbackVal = type === 'password' ? '' : el.value || '';
         return normalizeText(
-          el.getAttribute?.('placeholder') || el.getAttribute?.('title') || el.getAttribute?.('name') || el.value || '',
+          el.getAttribute?.('placeholder') || el.getAttribute?.('title') || el.getAttribute?.('name') || fallbackVal,
         );
       }
       if (tag === 'img') {
@@ -414,12 +416,14 @@
       scored.sort((a, b) => b.score - a.score);
       const matches = scored.slice(0, limit).map(({ el, role, tag, name }) => {
         const rect = getRect(el);
+        const type = (el.getAttribute?.('type') || el.type || '').toLowerCase();
+        const rawVal = 'value' in el && el.value !== undefined ? String(el.value) : undefined;
         return {
           ref: assignRef(el),
           role,
           tag,
           name,
-          value: 'value' in el && el.value !== undefined ? String(el.value) : undefined,
+          value: rawVal !== undefined && type === 'password' && rawVal !== '' ? '••••••••' : rawVal,
           rect,
           center: [Math.round(rect.x + rect.width / 2), Math.round(rect.y + rect.height / 2)],
         };
@@ -476,10 +480,13 @@
 
     function setNativeValue(el, newValue) {
       const win = doc.defaultView || globalScope;
+      const tag = getTag(el);
       const proto =
-        getTag(el) === 'textarea'
+        tag === 'textarea'
           ? win.HTMLTextAreaElement?.prototype
-          : win.HTMLInputElement?.prototype;
+          : tag === 'select'
+            ? win.HTMLSelectElement?.prototype
+            : win.HTMLInputElement?.prototype;
       const descriptor = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
       if (descriptor?.set) {
         descriptor.set.call(el, newValue);
@@ -537,7 +544,7 @@
         if (!match) {
           throw new Error(`Option "${strVal}" not found in <select> ${ref}`);
         }
-        el.value = match.value;
+        setNativeValue(el, match.value);
         match.selected = true;
         dispatchBubblingEvent(el, 'input');
         dispatchBubblingEvent(el, 'change');
@@ -608,7 +615,11 @@
         const px = (scroll_amount || 3) * 120;
         const dx = scroll_direction === 'left' ? -px : scroll_direction === 'right' ? px : 0;
         const dy = scroll_direction === 'up' ? -px : scroll_direction === 'down' ? px : 0;
-        if (el && el !== doc.body && el.scrollHeight > el.clientHeight) {
+        const canScrollEl =
+          el &&
+          el !== doc.body &&
+          ((dy !== 0 && el.scrollHeight > el.clientHeight) || (dx !== 0 && el.scrollWidth > el.clientWidth));
+        if (canScrollEl) {
           el.scrollBy?.(dx, dy);
         } else {
           win.scrollBy?.(dx, dy);
@@ -618,11 +629,20 @@
 
       if (!el) throw new Error('No target element found at specified ref/coordinate');
 
-      if (action === 'left_click' || action === 'double_click') {
+      if (action === 'left_click' || action === 'double_click' || action === 'triple_click') {
         el.focus?.();
         el.click?.();
         if (action === 'double_click') dispatchBubblingEvent(el, 'dblclick');
+        if (action === 'triple_click') {
+          el.click?.();
+          el.click?.();
+        }
         return { clicked: true, x: target.x, y: target.y };
+      }
+
+      if (action === 'right_click') {
+        dispatchBubblingEvent(el, 'contextmenu');
+        return { clicked: true, button: 'right', x: target.x, y: target.y };
       }
 
       if (action === 'hover') {
@@ -637,11 +657,12 @@
           setNativeValue(active, (active.value || '') + text);
           dispatchBubblingEvent(active, 'input');
           dispatchBubblingEvent(active, 'change');
+          return { typed: text.length };
         }
-        return { typed: text.length };
+        throw new Error('Cannot type into non-editable element without debugger attached');
       }
 
-      return { ok: true, x: target.x, y: target.y };
+      throw new Error(`Action "${action}" requires chrome.debugger (close DevTools on this tab and retry)`);
     }
 
     function uploadFile({ ref, coordinate, fileName, mimeType, base64Data }) {

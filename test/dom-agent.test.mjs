@@ -409,4 +409,51 @@ test('Page monitors capture uncaught errors and fetch/XHR requests without touch
   assert.equal(netFiltered.requests[0].method, 'POST');
   assert.equal(netFiltered.requests[1].type, 'xhr');
   assert.equal(monitors.readNetwork().count, 0);
+
+  // Invalid regex falls back to literal match and limit=0 returns empty instead of all items
+  assert.equal(monitors.readConsole({ pattern: 'Auth (' }).count, 0);
+  assert.equal(monitors.readConsole({ limit: 0 }).count, 0);
+});
+
+test('DOM agent masks passwords in find/name and fails loudly on unsupported fallback actions', () => {
+  const pwInput = new MiniElement('input', { type: 'password', id: 'pw', value: 's3cr3t!' });
+  const hScroller = new MiniElement('div', { id: 'table' }, [pwInput]);
+  hScroller.scrollWidth = 1000;
+  hScroller.clientWidth = 300;
+  hScroller.scrollHeight = 200;
+  hScroller.clientHeight = 200;
+  let scrolledArgs = null;
+  hScroller.scrollBy = (dx, dy) => {
+    scrolledArgs = [dx, dy];
+  };
+  const body = new MiniElement('body', {}, [hScroller]);
+  const doc = {
+    title: 'Login',
+    location: { href: 'https://auth.example.com' },
+    body,
+    documentElement: body,
+    defaultView: { Event, getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }) },
+    getElementById: (id) => (id === 'pw' ? pwInput : null),
+    querySelector: (q) => body.querySelector(q),
+    querySelectorAll: (q) => body.querySelectorAll(q),
+  };
+  const agent = globalThis.__agyCreateDomAgent(doc);
+
+  const page = agent.readPage({});
+  assert.doesNotMatch(page.tree, /s3cr3t!/);
+  assert.match(page.tree, /value="••••••••"/);
+
+  const found = agent.findElements({ query: 'pw' });
+  assert.equal(found.matches[0].name, '');
+  assert.equal(found.matches[0].value, '••••••••');
+
+  // Horizontal scroll uses the container's scrollWidth, right_click dispatches contextmenu,
+  // and debugger-only actions throw instead of falsely reporting ok
+  agent.syntheticDomAction({ action: 'right_click', ref: found.matches[0].ref });
+  assert.ok(pwInput.events.includes('contextmenu'));
+  assert.throws(() => agent.syntheticDomAction({ action: 'left_click_drag', ref: found.matches[0].ref }), /chrome\.debugger/);
+
+  doc.elementFromPoint = () => hScroller;
+  agent.syntheticDomAction({ action: 'scroll', coordinate: [10, 10], scroll_direction: 'right', scroll_amount: 1 });
+  assert.deepEqual(scrolledArgs, [120, 0]);
 });
