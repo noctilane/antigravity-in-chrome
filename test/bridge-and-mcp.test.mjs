@@ -180,18 +180,47 @@ test('Multi-client BridgeHub + Native Messaging Host + MCP Server end-to-end too
     assert.equal(blockedNav.result.isError, true);
     assert.match(blockedNav.result.content[0].text, /restricted URL/);
 
-    const uploadRes = await rpc2.request('tools/call', {
+    // With no MCP roots and cwd = plugin repo, file tools are disabled rather than
+    // treating the plugin's own directory as the user's project.
+    const pluginDirUpload = await rpc2.request('tools/call', {
       name: 'upload_image',
       arguments: { tabId: 101, ref: 'ref_9', filePath: iconPngPath },
     });
+    assert.equal(pluginDirUpload.result.isError, true);
+    assert.match(pluginDirUpload.result.content[0].text, /disabled/);
+
+    const projectDir = path.join(tmpDir, 'project');
+    fs.mkdirSync(projectDir);
+    const projectIcon = path.join(projectDir, 'icon16.png');
+    fs.copyFileSync(iconPngPath, projectIcon);
+    const outGifPath = path.join(projectDir, 'demo.gif');
+    const prevRoots = process.env.AGY_CHROME_UPLOAD_ROOTS;
+    process.env.AGY_CHROME_UPLOAD_ROOTS = projectDir;
+    let uploadRes;
+    let outsideGif;
+    let gifRes;
+    try {
+      uploadRes = await rpc2.request('tools/call', {
+        name: 'upload_image',
+        arguments: { tabId: 101, ref: 'ref_9', filePath: projectIcon },
+      });
+      outsideGif = await rpc1.request('tools/call', {
+        name: 'gif_creator',
+        arguments: { tabId: 101, action: 'export', outputPath: path.join(tmpDir, 'demo.gif') },
+      });
+      gifRes = await rpc1.request('tools/call', {
+        name: 'gif_creator',
+        arguments: { tabId: 101, action: 'export', outputPath: outGifPath },
+      });
+    } finally {
+      if (prevRoots === undefined) delete process.env.AGY_CHROME_UPLOAD_ROOTS;
+      else process.env.AGY_CHROME_UPLOAD_ROOTS = prevRoots;
+    }
     assert.equal(uploadRes.result.isError, false);
     assert.match(uploadRes.result.content[0].text, /icon16\.png/);
-
-    const outGifPath = path.join(tmpDir, 'demo.gif');
-    const gifRes = await rpc1.request('tools/call', {
-      name: 'gif_creator',
-      arguments: { tabId: 101, action: 'export', outputPath: outGifPath },
-    });
+    // GIF export outside the project directory is refused
+    assert.equal(outsideGif.result.isError, true);
+    assert.match(outsideGif.result.content[0].text, /project directory/);
     assert.equal(gifRes.result.isError, false);
     const gifBytes = fs.readFileSync(outGifPath);
     assert.equal(gifBytes.subarray(0, 6).toString('ascii'), 'GIF89a');

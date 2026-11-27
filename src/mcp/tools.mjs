@@ -1,8 +1,14 @@
-import fs from 'node:fs';
 import path from 'node:path';
 
 import { isRestrictedUrl } from '../shared/constants.mjs';
 import { decodePngToRgba, encodeGif89a } from '../shared/gif-encoder.mjs';
+import {
+  assertFileInsideRoots,
+  assertWritablePathInsideRoots,
+  readFileNoFollow,
+  resolveUploadRoots,
+  writeFileNoFollow,
+} from './upload-scope.mjs';
 
 const MIME_BY_EXT = {
   '.png': 'image/png',
@@ -299,7 +305,10 @@ export const TOOL_DEFINITIONS = [
       required: ['tabId', 'filePath'],
       properties: {
         tabId: { type: 'number', description: 'Target Chrome tabId.' },
-        filePath: { type: 'string', description: 'Absolute path to the local file to upload.' },
+        filePath: {
+          type: 'string',
+          description: 'Path to the local file to upload. Must be inside the project (workspace) directory.',
+        },
         ref: { type: 'string', description: 'Target <input type="file"> or dropzone ref ID.' },
         coordinate: {
           type: 'array',
@@ -326,7 +335,7 @@ export const TOOL_DEFINITIONS = [
         },
         outputPath: {
           type: 'string',
-          description: 'Destination .gif path when action="export".',
+          description: 'Destination .gif path when action="export". Must be inside the project (workspace) directory.',
         },
         maxWidth: {
           type: 'number',
@@ -359,7 +368,7 @@ function formatTextContent(value) {
   return [{ type: 'text', text }];
 }
 
-export async function executeMcpTool(bridgeClient, name, args = {}) {
+export async function executeMcpTool(bridgeClient, name, args = {}, { getClientRoots } = {}) {
   if (name === 'navigate' && !['back', 'forward', 'reload'].includes(args.url)) {
     if (isRestrictedUrl(args.url)) {
       throw new Error(`Navigation to restricted URL is blocked: ${args.url}`);
@@ -376,8 +385,9 @@ export async function executeMcpTool(bridgeClient, name, args = {}) {
   }
 
   if (name === 'upload_image') {
-    const resolved = path.resolve(args.filePath);
-    const fileBuf = fs.readFileSync(resolved);
+    const roots = await resolveUploadRoots({ getClientRoots });
+    const resolved = assertFileInsideRoots(args.filePath, roots);
+    const fileBuf = readFileNoFollow(resolved);
     const ext = path.extname(resolved).toLowerCase();
     const mimeType = MIME_BY_EXT[ext] || 'application/octet-stream';
     const result = await bridgeClient.callExtension('upload_image', {
@@ -395,6 +405,9 @@ export async function executeMcpTool(bridgeClient, name, args = {}) {
     if (!args.outputPath) {
       throw new Error('outputPath is required when gif_creator action is "export"');
     }
+    // Fail fast before the (slow) capture/encode; re-validated right before writing.
+    const roots = await resolveUploadRoots({ getClientRoots });
+    assertWritablePathInsideRoots(args.outputPath, roots);
     const exportData = await bridgeClient.callExtension('gif_creator', {
       tabId: args.tabId,
       action: 'export',
@@ -422,9 +435,8 @@ export async function executeMcpTool(bridgeClient, name, args = {}) {
       maxWidth: args.maxWidth ?? 800,
       defaultDelayMs: args.delayMs ?? 600,
     });
-    const outPath = path.resolve(args.outputPath);
-    fs.mkdirSync(path.dirname(outPath), { recursive: true });
-    fs.writeFileSync(outPath, gifBuf);
+    const outPath = assertWritablePathInsideRoots(args.outputPath, roots);
+    writeFileNoFollow(outPath, gifBuf);
     return formatTextContent({
       exported: true,
       outputPath: outPath,
@@ -458,6 +470,13 @@ export async function executeMcpTool(bridgeClient, name, args = {}) {
   if (name === 'read_page' && typeof result?.tree === 'string') {
     const header = `Title: ${result.title || ''}\nURL: ${result.url || ''}\nViewport: ${result.viewportWidth || 0}x${result.viewportHeight || 0}\n\n`;
     return [{ type: 'text', text: header + result.tree }];
+  }
+
+  if ((name === 'read_console_messages' || name === 'read_network_requests') && result?.contentNotice) {
+    return [
+      { type: 'text', text: `⚠ Untrusted website content. ${result.contentNotice}` },
+      ...formatTextContent(result),
+    ];
   }
 
   if (name === 'get_page_text' && typeof result?.text === 'string') {

@@ -17,6 +17,38 @@ export class McpServer {
     this.output = output;
     this._rl = null;
     this._toolMap = new Map(TOOL_DEFINITIONS.map((t) => [t.name, t]));
+    this._clientCapabilities = {};
+    this._nextOutgoingId = 1;
+    this._outgoing = new Map();
+    this._rootsCache = null;
+  }
+
+  /** Server → client request (e.g. roots/list). */
+  _request(method, params = {}, timeoutMs = 3000) {
+    const id = `srv_${this._nextOutgoingId++}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this._outgoing.delete(id);
+        reject(new Error(`Client did not answer ${method}`));
+      }, timeoutMs);
+      timer.unref?.();
+      this._outgoing.set(id, { resolve, reject, timer });
+      this._send({ jsonrpc: '2.0', id, method, params });
+    });
+  }
+
+  async getClientRoots() {
+    if (!this._clientCapabilities?.roots) return null;
+    if (!this._rootsCache) {
+      this._rootsCache = this._request('roots/list').then(
+        (res) => (Array.isArray(res?.roots) ? res.roots : []),
+        (err) => {
+          this._rootsCache = null;
+          throw err;
+        },
+      );
+    }
+    return this._rootsCache;
   }
 
   start() {
@@ -49,8 +81,21 @@ export class McpServer {
       return;
     }
 
+    // Responses (no method) are never answered, even late ones whose request already timed out.
+    if (msg.method === undefined) {
+      const entry = this._outgoing.get(msg.id);
+      if (entry) {
+        this._outgoing.delete(msg.id);
+        clearTimeout(entry.timer);
+        if (msg.error) entry.reject(new Error(msg.error.message || 'Client error'));
+        else entry.resolve(msg.result);
+      }
+      return;
+    }
+
     // JSON-RPC notifications have no id and must not receive a response
     if (msg.id === undefined) {
+      if (msg.method === 'notifications/roots/list_changed') this._rootsCache = null;
       return;
     }
 
@@ -71,6 +116,8 @@ export class McpServer {
     switch (method) {
       case 'initialize': {
         const requested = params?.protocolVersion;
+        this._clientCapabilities = params?.capabilities || {};
+        this._rootsCache = null;
         const protocolVersion = SUPPORTED_MCP_VERSIONS.includes(requested)
           ? requested
           : SUPPORTED_MCP_VERSIONS[0];
@@ -100,7 +147,9 @@ export class McpServer {
           throw err;
         }
         try {
-          const content = await executeMcpTool(this.bridgeClient, toolName, params?.arguments || {});
+          const content = await executeMcpTool(this.bridgeClient, toolName, params?.arguments || {}, {
+            getClientRoots: () => this.getClientRoots(),
+          });
           return { content, isError: false };
         } catch (toolErr) {
           return {
