@@ -333,6 +333,32 @@ test('DOM agent computes each element style at most once per call (no O(n*depth)
   assert.ok(styleCalls > 0);
 });
 
+test('find skips elements inside hidden ancestors (closed menus/modals)', () => {
+  const closedMenu = new MiniElement('div', { hidden: true }, [
+    new MiniElement('ul', {}, [new MiniElement('li', {}, [new MiniElement('button', {}, ['Delete account'])])]),
+  ]);
+  const ariaHiddenModal = new MiniElement('div', { 'aria-hidden': 'true' }, [new MiniElement('button', {}, ['Delete forever'])]);
+  const visibleDelete = new MiniElement('button', { _rect: { left: 300, top: 400, width: 80, height: 30 } }, ['Delete draft']);
+  const body = new MiniElement('body', {}, [closedMenu, ariaHiddenModal, new MiniElement('main', {}, [visibleDelete])]);
+  const doc = {
+    title: 'Menus',
+    location: { href: 'https://app.example.com' },
+    body,
+    documentElement: body,
+    defaultView: { Event, getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }) },
+    getElementById: () => null,
+    querySelector: (q) => body.querySelector(q),
+    querySelectorAll: (q) => body.querySelectorAll(q),
+  };
+  const agent = globalThis.__agyCreateDomAgent(doc);
+  const found = agent.findElements({ query: 'Delete' });
+  const names = found.matches.map((m) => m.name);
+  assert.ok(!names.some((n) => /Delete account|Delete forever/.test(n)), names.join(', '));
+  assert.deepEqual([found.matches[0].role, found.matches[0].name, found.matches[0].center], ['button', 'Delete draft', [340, 415]]);
+  // read_page already skipped hidden subtrees; find is now consistent with it
+  assert.doesNotMatch(agent.readPage({}).tree, /Delete account|Delete forever/);
+});
+
 test('Page monitors capture uncaught errors and fetch/XHR requests without touching console', async () => {
   const listeners = {};
   class FakeXHR {

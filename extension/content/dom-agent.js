@@ -29,6 +29,7 @@
     const elToRef = new WeakMap();
     // Per-call caches (styles can change between calls, so never reuse them across calls).
     let visibilityMemo = null;
+    let renderedMemo = null;
     let labelForMap = null;
 
     function withCallCache(fn) {
@@ -36,11 +37,13 @@
         const outer = visibilityMemo;
         if (outer) return fn(...args); // nested public call: reuse the active cache
         visibilityMemo = new WeakMap();
+        renderedMemo = new WeakMap();
         labelForMap = null;
         try {
           return fn(...args);
         } finally {
           visibilityMemo = null;
+          renderedMemo = null;
           labelForMap = null;
         }
       };
@@ -81,6 +84,22 @@
         return result;
       }
       return computeVisible(el);
+    }
+
+    /**
+     * Visible *including ancestors*. An element's own computed style does not reveal a
+     * display:none / hidden / aria-hidden ancestor (closed menus, modals), whose descendants
+     * have a zero rect: clicking their reported center would hit the page's top-left corner.
+     * Memoized per call, so each element is still styled once.
+     */
+    function isRendered(el) {
+      if (!el || el.nodeType !== 1) return true; // reached the document
+      const cached = renderedMemo?.get(el);
+      if (cached !== undefined) return cached;
+      const parent = el.parentElement;
+      const result = isVisible(el) && (parent ? isRendered(parent) : true);
+      renderedMemo?.set(el, result);
+      return result;
     }
 
     function computeVisible(el) {
@@ -369,7 +388,7 @@
       const allEls = doc.querySelectorAll ? doc.querySelectorAll('*') : [];
       for (const el of allEls) {
         const tag = getTag(el);
-        if (SKIP_TAGS.has(tag) || el.id === '__antigravity-chrome-overlay' || !isVisible(el)) continue;
+        if (SKIP_TAGS.has(tag) || el.id === '__antigravity-chrome-overlay' || !isRendered(el)) continue;
 
         const role = inferRole(el);
         if (role === 'hidden') continue;
