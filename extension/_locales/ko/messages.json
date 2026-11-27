@@ -1,0 +1,167 @@
+{
+  "extName": {
+    "message": "Antigravity in Chrome"
+  },
+  "extDescription": {
+    "message": "탭 그룹, 접근성 참조, 권한, 사이드 패널 제어로 Google Antigravity를 실제 Chrome 세션에 연결합니다."
+  },
+  "actionTitle": {
+    "message": "Antigravity 사이드 패널 열기"
+  },
+  "statusConnectedNative": {
+    "message": "연결됨 · Native"
+  },
+  "statusConnectedWs": {
+    "message": "연결됨 · WS"
+  },
+  "statusPairing": {
+    "message": "페어링 중…"
+  },
+  "statusDisconnected": {
+    "message": "연결 끊김"
+  },
+  "btnStop": {
+    "message": "중지"
+  },
+  "btnResume": {
+    "message": "재개"
+  },
+  "stopTitle": {
+    "message": "진행 중인 에이전트 작업을 중단하고 이후 명령을 차단합니다"
+  },
+  "resumeTitle": {
+    "message": "에이전트 명령이 차단되어 있습니다. 클릭하면 에이전트가 계속 진행합니다."
+  },
+  "pendingApprovals": {
+    "message": "승인 대기"
+  },
+  "btnApprove": {
+    "message": "승인"
+  },
+  "btnAllowSite": {
+    "message": "이 사이트 항상 허용"
+  },
+  "btnDeny": {
+    "message": "거부"
+  },
+  "currentTab": {
+    "message": "현재 탭"
+  },
+  "tabGroupHeading": {
+    "message": "Antigravity 탭 그룹"
+  },
+  "btnAttachTab": {
+    "message": "+ 현재 탭 연결"
+  },
+  "tabGroupHint": {
+    "message": "Antigravity는 파란색 Antigravity 탭 그룹 안의 탭만 읽고 조작합니다."
+  },
+  "noTabs": {
+    "message": "아직 연결된 탭이 없습니다."
+  },
+  "newTab": {
+    "message": "새 탭"
+  },
+  "btnDetach": {
+    "message": "분리"
+  },
+  "permissionMode": {
+    "message": "권한 모드"
+  },
+  "modeAsk": {
+    "message": "확인"
+  },
+  "modeAuto": {
+    "message": "자동"
+  },
+  "modeAutonomous": {
+    "message": "자율"
+  },
+  "modeAskDesc": {
+    "message": "읽기 전용 조회는 자동으로 실행되고, 클릭·이동·폼 수정·JS는 여기서 승인해야 합니다."
+  },
+  "modeAutoDesc": {
+    "message": "Antigravity 탭 그룹에 연결된 탭 안의 작업을 자동 승인하며, Chrome 내부 URL은 차단합니다."
+  },
+  "modeAutonomousDesc": {
+    "message": "관리 중인 탭에서 모든 도구 호출을 확인 없이 실행합니다."
+  },
+  "savedShortcuts": {
+    "message": "저장된 단축키"
+  },
+  "shortcutNamePlaceholder": {
+    "message": "단축키 이름 (예: staging-smoke)"
+  },
+  "shortcutPromptPlaceholder": {
+    "message": "shortcuts_list로 노출할 워크플로 지시사항..."
+  },
+  "btnSaveShortcut": {
+    "message": "단축키 저장"
+  },
+  "recentActivity": {
+    "message": "최근 활동"
+  },
+  "btnReconnect": {
+    "message": "다시 연결"
+  },
+  "bridgePort": {
+    "message": "브리지 포트"
+  },
+  "btnApply": {
+    "message": "적용"
+  },
+  "bridgePairing": {
+    "message": "브리지 페어링"
+  },
+  "btnPair": {
+    "message": "페어링"
+  },
+  "pairingPaired": {
+    "message": "WebSocket 폴백이 페어링되었습니다. 이 키를 가진 로컬 브리지만 명령을 보낼 수 있습니다."
+  },
+  "pairingUnpaired": {
+    "message": "페어링 전까지 WebSocket 폴백은 비활성화됩니다 (Native Messaging은 페어링 없이 동작)."
+  },
+  "pairingSaveFailed": {
+    "message": "페어링 키를 저장하지 못했습니다"
+  },
+  "overlayActive": {
+    "message": "Antigravity 작동 중"
+  },
+  "summaryNavigate": {
+    "message": "$URL$(으)로 이동",
+    "placeholders": {
+      "url": {
+        "content": "$1",
+        "example": "https://example.com"
+      }
+    }
+  },
+  "summaryFill": {
+    "message": "$REF$ 입력",
+    "placeholders": {
+      "ref": {
+        "content": "$1",
+        "example": "ref_5"
+      }
+    }
+  },
+  "summaryJavascript": {
+    "message": "페이지에서 JavaScript 실행"
+  },
+  "summaryAcceptDialog": {
+    "message": "페이지 대화상자 수락"
+  },
+  "summaryDismissDialog": {
+    "message": "페이지 대화상자 닫기"
+  },
+  "summaryUpload": {
+    "message": "$FILE$ 업로드",
+    "placeholders": {
+      "file": {
+        "content": "$1",
+        "example": "avatar.png"
+      }
+    }
+  }
+}

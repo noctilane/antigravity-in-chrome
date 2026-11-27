@@ -1,0 +1,167 @@
+{
+  "extName": {
+    "message": "Antigravity in Chrome"
+  },
+  "extDescription": {
+    "message": "透過分頁群組、無障礙參照、權限和側邊面板控制項，將 Google Antigravity 連接到你正在使用的 Chrome 工作階段。"
+  },
+  "actionTitle": {
+    "message": "開啟 Antigravity 側邊面板"
+  },
+  "statusConnectedNative": {
+    "message": "已連線 · Native"
+  },
+  "statusConnectedWs": {
+    "message": "已連線 · WS"
+  },
+  "statusPairing": {
+    "message": "配對中…"
+  },
+  "statusDisconnected": {
+    "message": "未連線"
+  },
+  "btnStop": {
+    "message": "停止"
+  },
+  "btnResume": {
+    "message": "繼續"
+  },
+  "stopTitle": {
+    "message": "中止進行中的代理程式操作並封鎖後續指令"
+  },
+  "resumeTitle": {
+    "message": "代理程式指令已遭封鎖。按一下即可讓代理程式繼續。"
+  },
+  "pendingApprovals": {
+    "message": "待核准"
+  },
+  "btnApprove": {
+    "message": "核准"
+  },
+  "btnAllowSite": {
+    "message": "一律允許此網站"
+  },
+  "btnDeny": {
+    "message": "拒絕"
+  },
+  "currentTab": {
+    "message": "目前分頁"
+  },
+  "tabGroupHeading": {
+    "message": "Antigravity 分頁群組"
+  },
+  "btnAttachTab": {
+    "message": "+ 連結目前分頁"
+  },
+  "tabGroupHint": {
+    "message": "Antigravity 只會讀取及操作藍色 Antigravity 分頁群組內的分頁。"
+  },
+  "noTabs": {
+    "message": "尚未連結任何分頁。"
+  },
+  "newTab": {
+    "message": "新分頁"
+  },
+  "btnDetach": {
+    "message": "移除"
+  },
+  "permissionMode": {
+    "message": "權限模式"
+  },
+  "modeAsk": {
+    "message": "詢問"
+  },
+  "modeAuto": {
+    "message": "自動"
+  },
+  "modeAutonomous": {
+    "message": "自主"
+  },
+  "modeAskDesc": {
+    "message": "唯讀檢查會自動執行；點擊、瀏覽、表單編輯和 JS 需要在此核准。"
+  },
+  "modeAutoDesc": {
+    "message": "自動核准連結到 Antigravity 分頁群組之分頁內的操作，同時封鎖 Chrome 內部網址。"
+  },
+  "modeAutonomousDesc": {
+    "message": "在受管理的分頁上執行所有工具呼叫，不需確認。"
+  },
+  "savedShortcuts": {
+    "message": "已儲存的捷徑"
+  },
+  "shortcutNamePlaceholder": {
+    "message": "捷徑名稱（例如 staging-smoke）"
+  },
+  "shortcutPromptPlaceholder": {
+    "message": "透過 shortcuts_list 提供的工作流程說明..."
+  },
+  "btnSaveShortcut": {
+    "message": "儲存捷徑"
+  },
+  "recentActivity": {
+    "message": "最近活動"
+  },
+  "btnReconnect": {
+    "message": "重新連線"
+  },
+  "bridgePort": {
+    "message": "橋接連接埠"
+  },
+  "btnApply": {
+    "message": "套用"
+  },
+  "bridgePairing": {
+    "message": "橋接配對"
+  },
+  "btnPair": {
+    "message": "配對"
+  },
+  "pairingPaired": {
+    "message": "WebSocket 備援連線已配對。只有持有此金鑰的本機橋接才能傳送指令。"
+  },
+  "pairingUnpaired": {
+    "message": "配對前 WebSocket 備援連線會停用（Native Messaging 不需配對）。"
+  },
+  "pairingSaveFailed": {
+    "message": "無法儲存配對金鑰"
+  },
+  "overlayActive": {
+    "message": "Antigravity 運作中"
+  },
+  "summaryNavigate": {
+    "message": "前往 $URL$",
+    "placeholders": {
+      "url": {
+        "content": "$1",
+        "example": "https://example.com"
+      }
+    }
+  },
+  "summaryFill": {
+    "message": "填寫 $REF$",
+    "placeholders": {
+      "ref": {
+        "content": "$1",
+        "example": "ref_5"
+      }
+    }
+  },
+  "summaryJavascript": {
+    "message": "在網頁中執行 JavaScript"
+  },
+  "summaryAcceptDialog": {
+    "message": "接受網頁對話方塊"
+  },
+  "summaryDismissDialog": {
+    "message": "關閉網頁對話方塊"
+  },
+  "summaryUpload": {
+    "message": "上傳 $FILE$",
+    "placeholders": {
+      "file": {
+        "content": "$1",
+        "example": "avatar.png"
+      }
+    }
+  }
+}

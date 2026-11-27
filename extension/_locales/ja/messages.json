@@ -1,0 +1,167 @@
+{
+  "extName": {
+    "message": "Antigravity in Chrome"
+  },
+  "extDescription": {
+    "message": "タブグループ、アクセシビリティ参照、権限、サイドパネル操作で Google Antigravity を実際の Chrome セッションに接続します。"
+  },
+  "actionTitle": {
+    "message": "Antigravity サイドパネルを開く"
+  },
+  "statusConnectedNative": {
+    "message": "接続済み · Native"
+  },
+  "statusConnectedWs": {
+    "message": "接続済み · WS"
+  },
+  "statusPairing": {
+    "message": "ペアリング中…"
+  },
+  "statusDisconnected": {
+    "message": "未接続"
+  },
+  "btnStop": {
+    "message": "停止"
+  },
+  "btnResume": {
+    "message": "再開"
+  },
+  "stopTitle": {
+    "message": "実行中のエージェント操作を中止し、以降のコマンドをブロックします"
+  },
+  "resumeTitle": {
+    "message": "エージェントのコマンドはブロックされています。クリックすると続行します。"
+  },
+  "pendingApprovals": {
+    "message": "承認待ち"
+  },
+  "btnApprove": {
+    "message": "承認"
+  },
+  "btnAllowSite": {
+    "message": "このサイトを常に許可"
+  },
+  "btnDeny": {
+    "message": "拒否"
+  },
+  "currentTab": {
+    "message": "現在のタブ"
+  },
+  "tabGroupHeading": {
+    "message": "Antigravity タブグループ"
+  },
+  "btnAttachTab": {
+    "message": "+ 現在のタブを接続"
+  },
+  "tabGroupHint": {
+    "message": "Antigravity は青い Antigravity タブグループ内のタブだけを読み取り・操作します。"
+  },
+  "noTabs": {
+    "message": "接続されたタブはまだありません。"
+  },
+  "newTab": {
+    "message": "新しいタブ"
+  },
+  "btnDetach": {
+    "message": "切り離す"
+  },
+  "permissionMode": {
+    "message": "権限モード"
+  },
+  "modeAsk": {
+    "message": "確認"
+  },
+  "modeAuto": {
+    "message": "自動"
+  },
+  "modeAutonomous": {
+    "message": "自律"
+  },
+  "modeAskDesc": {
+    "message": "読み取り専用の確認は自動で実行され、クリック・移動・フォーム編集・JS はここで承認が必要です。"
+  },
+  "modeAutoDesc": {
+    "message": "Antigravity タブグループに接続されたタブ内の操作を自動承認し、Chrome 内部 URL はブロックします。"
+  },
+  "modeAutonomousDesc": {
+    "message": "管理対象タブですべてのツール呼び出しを確認なしで実行します。"
+  },
+  "savedShortcuts": {
+    "message": "保存したショートカット"
+  },
+  "shortcutNamePlaceholder": {
+    "message": "ショートカット名 (例: staging-smoke)"
+  },
+  "shortcutPromptPlaceholder": {
+    "message": "shortcuts_list で公開するワークフロー手順..."
+  },
+  "btnSaveShortcut": {
+    "message": "ショートカットを保存"
+  },
+  "recentActivity": {
+    "message": "最近のアクティビティ"
+  },
+  "btnReconnect": {
+    "message": "再接続"
+  },
+  "bridgePort": {
+    "message": "ブリッジポート"
+  },
+  "btnApply": {
+    "message": "適用"
+  },
+  "bridgePairing": {
+    "message": "ブリッジのペアリング"
+  },
+  "btnPair": {
+    "message": "ペアリング"
+  },
+  "pairingPaired": {
+    "message": "WebSocket フォールバックはペアリング済みです。このキーを持つローカルブリッジだけがコマンドを送れます。"
+  },
+  "pairingUnpaired": {
+    "message": "ペアリングするまで WebSocket フォールバックは無効です (Native Messaging はペアリング不要)。"
+  },
+  "pairingSaveFailed": {
+    "message": "ペアリングキーを保存できませんでした"
+  },
+  "overlayActive": {
+    "message": "Antigravity 動作中"
+  },
+  "summaryNavigate": {
+    "message": "$URL$ に移動",
+    "placeholders": {
+      "url": {
+        "content": "$1",
+        "example": "https://example.com"
+      }
+    }
+  },
+  "summaryFill": {
+    "message": "$REF$ に入力",
+    "placeholders": {
+      "ref": {
+        "content": "$1",
+        "example": "ref_5"
+      }
+    }
+  },
+  "summaryJavascript": {
+    "message": "ページで JavaScript を実行"
+  },
+  "summaryAcceptDialog": {
+    "message": "ページのダイアログを承認"
+  },
+  "summaryDismissDialog": {
+    "message": "ページのダイアログを閉じる"
+  },
+  "summaryUpload": {
+    "message": "$FILE$ をアップロード",
+    "placeholders": {
+      "file": {
+        "content": "$1",
+        "example": "avatar.png"
+      }
+    }
+  }
+}

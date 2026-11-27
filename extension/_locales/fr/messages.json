@@ -1,0 +1,167 @@
+{
+  "extName": {
+    "message": "Antigravity in Chrome"
+  },
+  "extDescription": {
+    "message": "Connecte Google Antigravity à votre session Chrome : groupes d’onglets, références d’accessibilité, autorisations, panneau latéral."
+  },
+  "actionTitle": {
+    "message": "Ouvrir le panneau latéral Antigravity"
+  },
+  "statusConnectedNative": {
+    "message": "Connecté · Native"
+  },
+  "statusConnectedWs": {
+    "message": "Connecté · WS"
+  },
+  "statusPairing": {
+    "message": "Association…"
+  },
+  "statusDisconnected": {
+    "message": "Déconnecté"
+  },
+  "btnStop": {
+    "message": "Arrêter"
+  },
+  "btnResume": {
+    "message": "Reprendre"
+  },
+  "stopTitle": {
+    "message": "Interrompt les actions en cours de l’agent et bloque les commandes suivantes"
+  },
+  "resumeTitle": {
+    "message": "Les commandes de l’agent sont bloquées. Cliquez pour laisser l’agent continuer."
+  },
+  "pendingApprovals": {
+    "message": "Approbations en attente"
+  },
+  "btnApprove": {
+    "message": "Approuver"
+  },
+  "btnAllowSite": {
+    "message": "Toujours autoriser ce site"
+  },
+  "btnDeny": {
+    "message": "Refuser"
+  },
+  "currentTab": {
+    "message": "onglet actuel"
+  },
+  "tabGroupHeading": {
+    "message": "Groupe d’onglets Antigravity"
+  },
+  "btnAttachTab": {
+    "message": "+ Associer l’onglet actuel"
+  },
+  "tabGroupHint": {
+    "message": "Antigravity ne lit et n’utilise que les onglets du groupe bleu Antigravity."
+  },
+  "noTabs": {
+    "message": "Aucun onglet associé pour le moment."
+  },
+  "newTab": {
+    "message": "Nouvel onglet"
+  },
+  "btnDetach": {
+    "message": "Dissocier"
+  },
+  "permissionMode": {
+    "message": "Mode d’autorisation"
+  },
+  "modeAsk": {
+    "message": "Demander"
+  },
+  "modeAuto": {
+    "message": "Auto"
+  },
+  "modeAutonomous": {
+    "message": "Autonome"
+  },
+  "modeAskDesc": {
+    "message": "L’inspection en lecture seule s’exécute automatiquement ; les clics, la navigation, la modification de formulaires et le JS doivent être approuvés ici."
+  },
+  "modeAutoDesc": {
+    "message": "Approuve les actions dans les onglets du groupe Antigravity tout en bloquant les URL internes de Chrome."
+  },
+  "modeAutonomousDesc": {
+    "message": "Exécute tous les appels d’outils sur les onglets gérés sans demander de confirmation."
+  },
+  "savedShortcuts": {
+    "message": "Raccourcis enregistrés"
+  },
+  "shortcutNamePlaceholder": {
+    "message": "Nom du raccourci (ex. : staging-smoke)"
+  },
+  "shortcutPromptPlaceholder": {
+    "message": "Instructions du workflow exposées via shortcuts_list..."
+  },
+  "btnSaveShortcut": {
+    "message": "Enregistrer le raccourci"
+  },
+  "recentActivity": {
+    "message": "Activité récente"
+  },
+  "btnReconnect": {
+    "message": "Reconnecter"
+  },
+  "bridgePort": {
+    "message": "Port du pont"
+  },
+  "btnApply": {
+    "message": "Appliquer"
+  },
+  "bridgePairing": {
+    "message": "Association du pont"
+  },
+  "btnPair": {
+    "message": "Associer"
+  },
+  "pairingPaired": {
+    "message": "Repli WebSocket associé. Seul un pont local détenant cette clé peut envoyer des commandes."
+  },
+  "pairingUnpaired": {
+    "message": "Le repli WebSocket est désactivé tant qu’il n’est pas associé (Native Messaging fonctionne sans association)."
+  },
+  "pairingSaveFailed": {
+    "message": "Impossible d’enregistrer la clé d’association"
+  },
+  "overlayActive": {
+    "message": "Antigravity actif"
+  },
+  "summaryNavigate": {
+    "message": "Aller à $URL$",
+    "placeholders": {
+      "url": {
+        "content": "$1",
+        "example": "https://example.com"
+      }
+    }
+  },
+  "summaryFill": {
+    "message": "Remplir $REF$",
+    "placeholders": {
+      "ref": {
+        "content": "$1",
+        "example": "ref_5"
+      }
+    }
+  },
+  "summaryJavascript": {
+    "message": "Exécuter du JavaScript dans la page"
+  },
+  "summaryAcceptDialog": {
+    "message": "Accepter la boîte de dialogue"
+  },
+  "summaryDismissDialog": {
+    "message": "Fermer la boîte de dialogue"
+  },
+  "summaryUpload": {
+    "message": "Envoyer $FILE$",
+    "placeholders": {
+      "file": {
+        "content": "$1",
+        "example": "avatar.png"
+      }
+    }
+  }
+}

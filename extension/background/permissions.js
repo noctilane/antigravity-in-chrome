@@ -127,6 +127,7 @@ export class PermissionController {
         id,
         method,
         summary: this._summarize(method, params),
+        ...this._summaryMessage(method, params),
         tabId: params.tabId ?? null,
         domain: domain || 'current-tab',
         createdAt: Date.now(),
@@ -163,14 +164,28 @@ export class PermissionController {
   }
 
   listPending() {
-    return [...this.pendingApprovals.values()].map(({ id, method, summary, tabId, domain, createdAt }) => ({
+    return [...this.pendingApprovals.values()].map(({ id, method, summary, summaryKey, summaryArgs, tabId, domain, createdAt }) => ({
       id,
       method,
       summary,
+      summaryKey,
+      summaryArgs,
       tabId,
       domain,
       createdAt,
     }));
+  }
+
+  // i18n: the side panel renders summaryKey via chrome.i18n, falling back to `summary`.
+  _summaryMessage(method, params) {
+    if (method === 'navigate') return { summaryKey: 'summaryNavigate', summaryArgs: [String(params.url ?? '')] };
+    if (method === 'form_input') return { summaryKey: 'summaryFill', summaryArgs: [String(params.ref ?? '')] };
+    if (method === 'javascript_tool') return { summaryKey: 'summaryJavascript', summaryArgs: [] };
+    if (method === 'handle_dialog') {
+      return { summaryKey: params.action === 'accept' ? 'summaryAcceptDialog' : 'summaryDismissDialog', summaryArgs: [] };
+    }
+    if (method === 'upload_image') return { summaryKey: 'summaryUpload', summaryArgs: [String(params.fileName || 'file')] };
+    return {};
   }
 
   _summarize(method, params) {

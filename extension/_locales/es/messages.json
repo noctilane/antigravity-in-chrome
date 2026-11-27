@@ -1,0 +1,167 @@
+{
+  "extName": {
+    "message": "Antigravity in Chrome"
+  },
+  "extDescription": {
+    "message": "Conecta Google Antigravity a tu sesión de Chrome con grupos de pestañas, referencias de accesibilidad, permisos y panel lateral."
+  },
+  "actionTitle": {
+    "message": "Abrir el panel lateral de Antigravity"
+  },
+  "statusConnectedNative": {
+    "message": "Conectado · Native"
+  },
+  "statusConnectedWs": {
+    "message": "Conectado · WS"
+  },
+  "statusPairing": {
+    "message": "Emparejando…"
+  },
+  "statusDisconnected": {
+    "message": "Desconectado"
+  },
+  "btnStop": {
+    "message": "Detener"
+  },
+  "btnResume": {
+    "message": "Reanudar"
+  },
+  "stopTitle": {
+    "message": "Cancela las acciones activas del agente y bloquea los siguientes comandos"
+  },
+  "resumeTitle": {
+    "message": "Los comandos del agente están bloqueados. Haz clic para que el agente continúe."
+  },
+  "pendingApprovals": {
+    "message": "Aprobaciones pendientes"
+  },
+  "btnApprove": {
+    "message": "Aprobar"
+  },
+  "btnAllowSite": {
+    "message": "Permitir siempre este sitio"
+  },
+  "btnDeny": {
+    "message": "Denegar"
+  },
+  "currentTab": {
+    "message": "pestaña actual"
+  },
+  "tabGroupHeading": {
+    "message": "Grupo de pestañas Antigravity"
+  },
+  "btnAttachTab": {
+    "message": "+ Adjuntar pestaña actual"
+  },
+  "tabGroupHint": {
+    "message": "Antigravity solo lee y usa las pestañas del grupo azul Antigravity."
+  },
+  "noTabs": {
+    "message": "Todavía no hay pestañas adjuntas."
+  },
+  "newTab": {
+    "message": "Nueva pestaña"
+  },
+  "btnDetach": {
+    "message": "Separar"
+  },
+  "permissionMode": {
+    "message": "Modo de permisos"
+  },
+  "modeAsk": {
+    "message": "Preguntar"
+  },
+  "modeAuto": {
+    "message": "Automático"
+  },
+  "modeAutonomous": {
+    "message": "Autónomo"
+  },
+  "modeAskDesc": {
+    "message": "La inspección de solo lectura se ejecuta automáticamente; los clics, la navegación, la edición de formularios y JS requieren aprobación aquí."
+  },
+  "modeAutoDesc": {
+    "message": "Aprueba las acciones en las pestañas del grupo Antigravity y bloquea las URL internas de Chrome."
+  },
+  "modeAutonomousDesc": {
+    "message": "Ejecuta todas las llamadas a herramientas en las pestañas gestionadas sin pedir confirmación."
+  },
+  "savedShortcuts": {
+    "message": "Atajos guardados"
+  },
+  "shortcutNamePlaceholder": {
+    "message": "Nombre del atajo (p. ej., staging-smoke)"
+  },
+  "shortcutPromptPlaceholder": {
+    "message": "Instrucciones del flujo de trabajo expuestas mediante shortcuts_list..."
+  },
+  "btnSaveShortcut": {
+    "message": "Guardar atajo"
+  },
+  "recentActivity": {
+    "message": "Actividad reciente"
+  },
+  "btnReconnect": {
+    "message": "Reconectar"
+  },
+  "bridgePort": {
+    "message": "Puerto del puente"
+  },
+  "btnApply": {
+    "message": "Aplicar"
+  },
+  "bridgePairing": {
+    "message": "Emparejamiento del puente"
+  },
+  "btnPair": {
+    "message": "Emparejar"
+  },
+  "pairingPaired": {
+    "message": "Respaldo WebSocket emparejado. Solo un puente local con esta clave puede enviar comandos."
+  },
+  "pairingUnpaired": {
+    "message": "El respaldo WebSocket está desactivado hasta emparejarlo (Native Messaging funciona sin emparejar)."
+  },
+  "pairingSaveFailed": {
+    "message": "No se pudo guardar la clave de emparejamiento"
+  },
+  "overlayActive": {
+    "message": "Antigravity activo"
+  },
+  "summaryNavigate": {
+    "message": "Ir a $URL$",
+    "placeholders": {
+      "url": {
+        "content": "$1",
+        "example": "https://example.com"
+      }
+    }
+  },
+  "summaryFill": {
+    "message": "Rellenar $REF$",
+    "placeholders": {
+      "ref": {
+        "content": "$1",
+        "example": "ref_5"
+      }
+    }
+  },
+  "summaryJavascript": {
+    "message": "Ejecutar JavaScript en la página"
+  },
+  "summaryAcceptDialog": {
+    "message": "Aceptar el diálogo de la página"
+  },
+  "summaryDismissDialog": {
+    "message": "Cerrar el diálogo de la página"
+  },
+  "summaryUpload": {
+    "message": "Subir $FILE$",
+    "placeholders": {
+      "file": {
+        "content": "$1",
+        "example": "avatar.png"
+      }
+    }
+  }
+}

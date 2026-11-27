@@ -1,0 +1,167 @@
+{
+  "extName": {
+    "message": "Antigravity in Chrome"
+  },
+  "extDescription": {
+    "message": "Connects Google Antigravity to your live Chrome session with tab groups, accessibility refs, permissions, and side panel controls."
+  },
+  "actionTitle": {
+    "message": "Open Antigravity Side Panel"
+  },
+  "statusConnectedNative": {
+    "message": "Connected · Native"
+  },
+  "statusConnectedWs": {
+    "message": "Connected · WS"
+  },
+  "statusPairing": {
+    "message": "Pairing…"
+  },
+  "statusDisconnected": {
+    "message": "Disconnected"
+  },
+  "btnStop": {
+    "message": "Stop"
+  },
+  "btnResume": {
+    "message": "Resume"
+  },
+  "stopTitle": {
+    "message": "Abort active agent actions and block further commands"
+  },
+  "resumeTitle": {
+    "message": "Agent commands are blocked. Click to let the agent continue."
+  },
+  "pendingApprovals": {
+    "message": "Pending Approvals"
+  },
+  "btnApprove": {
+    "message": "Approve"
+  },
+  "btnAllowSite": {
+    "message": "Always Allow Site"
+  },
+  "btnDeny": {
+    "message": "Deny"
+  },
+  "currentTab": {
+    "message": "current tab"
+  },
+  "tabGroupHeading": {
+    "message": "Antigravity Tab Group"
+  },
+  "btnAttachTab": {
+    "message": "+ Attach Current Tab"
+  },
+  "tabGroupHint": {
+    "message": "Antigravity only reads and interacts with tabs inside the blue Antigravity tab group."
+  },
+  "noTabs": {
+    "message": "No tabs attached yet."
+  },
+  "newTab": {
+    "message": "New Tab"
+  },
+  "btnDetach": {
+    "message": "Detach"
+  },
+  "permissionMode": {
+    "message": "Permission Mode"
+  },
+  "modeAsk": {
+    "message": "Ask"
+  },
+  "modeAuto": {
+    "message": "Auto"
+  },
+  "modeAutonomous": {
+    "message": "Autonomous"
+  },
+  "modeAskDesc": {
+    "message": "Read-only inspection runs automatically; clicks, navigation, form edits, and JS require approval here."
+  },
+  "modeAutoDesc": {
+    "message": "Approves actions inside tabs attached to the Antigravity tab group while blocking internal Chrome URLs."
+  },
+  "modeAutonomousDesc": {
+    "message": "Runs all tool calls on managed tabs without confirmation prompts."
+  },
+  "savedShortcuts": {
+    "message": "Saved Shortcuts"
+  },
+  "shortcutNamePlaceholder": {
+    "message": "Shortcut name (e.g. staging-smoke)"
+  },
+  "shortcutPromptPlaceholder": {
+    "message": "Workflow instructions exposed via shortcuts_list..."
+  },
+  "btnSaveShortcut": {
+    "message": "Save Shortcut"
+  },
+  "recentActivity": {
+    "message": "Recent Activity"
+  },
+  "btnReconnect": {
+    "message": "Reconnect"
+  },
+  "bridgePort": {
+    "message": "Bridge Port"
+  },
+  "btnApply": {
+    "message": "Apply"
+  },
+  "bridgePairing": {
+    "message": "Bridge Pairing"
+  },
+  "btnPair": {
+    "message": "Pair"
+  },
+  "pairingPaired": {
+    "message": "WebSocket fallback paired. Only a local bridge holding this key can send commands."
+  },
+  "pairingUnpaired": {
+    "message": "WebSocket fallback disabled until paired (Native Messaging works without pairing)."
+  },
+  "pairingSaveFailed": {
+    "message": "Failed to save pairing key"
+  },
+  "overlayActive": {
+    "message": "Antigravity active"
+  },
+  "summaryNavigate": {
+    "message": "Navigate to $URL$",
+    "placeholders": {
+      "url": {
+        "content": "$1",
+        "example": "https://example.com"
+      }
+    }
+  },
+  "summaryFill": {
+    "message": "Fill $REF$",
+    "placeholders": {
+      "ref": {
+        "content": "$1",
+        "example": "ref_5"
+      }
+    }
+  },
+  "summaryJavascript": {
+    "message": "Execute JavaScript in page"
+  },
+  "summaryAcceptDialog": {
+    "message": "Accept page dialog"
+  },
+  "summaryDismissDialog": {
+    "message": "Dismiss page dialog"
+  },
+  "summaryUpload": {
+    "message": "Upload $FILE$",
+    "placeholders": {
+      "file": {
+        "content": "$1",
+        "example": "avatar.png"
+      }
+    }
+  }
+}

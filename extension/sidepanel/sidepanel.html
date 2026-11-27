@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Antigravity in Chrome</title>
+    <title data-i18n="extName">Antigravity in Chrome</title>
     <link rel="stylesheet" href="sidepanel.css" />
   </head>
   <body>
@@ -13,60 +13,60 @@
         <span>Antigravity</span>
       </div>
       <div class="topbar-actions">
-        <span id="conn-badge" class="badge badge-off">Disconnected</span>
-        <button id="stop-btn" class="btn btn-danger" type="button" title="Abort active agent actions">Stop</button>
+        <span id="conn-badge" class="badge badge-off" data-i18n="statusDisconnected">Disconnected</span>
+        <button id="stop-btn" class="btn btn-danger" type="button" data-i18n="btnStop" data-i18n-title="stopTitle" title="Abort active agent actions">Stop</button>
       </div>
     </header>
 
     <main class="container">
       <section id="approvals-section" class="card hidden">
-        <h2>Pending Approvals</h2>
+        <h2 data-i18n="pendingApprovals">Pending Approvals</h2>
         <div id="approvals-list" class="stack"></div>
       </section>
 
       <section class="card">
         <div class="row-between">
-          <h2>Antigravity Tab Group</h2>
-          <button id="attach-tab-btn" class="btn btn-primary" type="button">+ Attach Current Tab</button>
+          <h2 data-i18n="tabGroupHeading">Antigravity Tab Group</h2>
+          <button id="attach-tab-btn" class="btn btn-primary" type="button" data-i18n="btnAttachTab">+ Attach Current Tab</button>
         </div>
-        <p class="hint">Antigravity only reads and interacts with tabs inside the blue <strong>Antigravity</strong> tab group.</p>
+        <p class="hint" data-i18n="tabGroupHint">Antigravity only reads and interacts with tabs inside the blue Antigravity tab group.</p>
         <ul id="tabs-list" class="item-list"></ul>
       </section>
 
       <section class="card">
-        <h2>Permission Mode</h2>
+        <h2 data-i18n="permissionMode">Permission Mode</h2>
         <div class="segmented" role="radiogroup" aria-label="Permission Mode">
-          <button type="button" data-mode="ask" class="seg-btn">Ask</button>
-          <button type="button" data-mode="auto" class="seg-btn active">Auto</button>
-          <button type="button" data-mode="skip_all" class="seg-btn">Autonomous</button>
+          <button type="button" data-mode="ask" class="seg-btn" data-i18n="modeAsk">Ask</button>
+          <button type="button" data-mode="auto" class="seg-btn active" data-i18n="modeAuto">Auto</button>
+          <button type="button" data-mode="skip_all" class="seg-btn" data-i18n="modeAutonomous">Autonomous</button>
         </div>
         <p id="mode-desc" class="hint"></p>
       </section>
 
       <section class="card">
-        <h2>Saved Shortcuts</h2>
+        <h2 data-i18n="savedShortcuts">Saved Shortcuts</h2>
         <form id="shortcut-form" class="stack-sm">
-          <input id="shortcut-name" type="text" placeholder="Shortcut name (e.g. staging-smoke)" required />
-          <textarea id="shortcut-prompt" rows="2" placeholder="Workflow instructions exposed via shortcuts_list..." required></textarea>
-          <button class="btn btn-secondary" type="submit">Save Shortcut</button>
+          <input id="shortcut-name" type="text" data-i18n-placeholder="shortcutNamePlaceholder" placeholder="Shortcut name (e.g. staging-smoke)" required />
+          <textarea id="shortcut-prompt" rows="2" data-i18n-placeholder="shortcutPromptPlaceholder" placeholder="Workflow instructions exposed via shortcuts_list..." required></textarea>
+          <button class="btn btn-secondary" type="submit" data-i18n="btnSaveShortcut">Save Shortcut</button>
         </form>
         <ul id="shortcuts-list" class="item-list"></ul>
       </section>
 
       <section class="card">
         <div class="row-between">
-          <h2>Recent Activity</h2>
-          <button id="reconnect-btn" class="btn btn-ghost" type="button">Reconnect</button>
+          <h2 data-i18n="recentActivity">Recent Activity</h2>
+          <button id="reconnect-btn" class="btn btn-ghost" type="button" data-i18n="btnReconnect">Reconnect</button>
         </div>
         <div class="port-row">
-          <label for="ws-port">Bridge Port</label>
+          <label for="ws-port" data-i18n="bridgePort">Bridge Port</label>
           <input id="ws-port" type="number" min="1024" max="65535" value="47321" />
-          <button id="save-port-btn" class="btn btn-secondary" type="button">Apply</button>
+          <button id="save-port-btn" class="btn btn-secondary" type="button" data-i18n="btnApply">Apply</button>
         </div>
         <div class="port-row">
-          <label for="pairing-key">Bridge Pairing</label>
+          <label for="pairing-key" data-i18n="bridgePairing">Bridge Pairing</label>
           <input id="pairing-key" type="password" autocomplete="off" spellcheck="false" placeholder="npm run pairing-key" />
-          <button id="save-pairing-btn" class="btn btn-secondary" type="button">Pair</button>
+          <button id="save-pairing-btn" class="btn btn-secondary" type="button" data-i18n="btnPair">Pair</button>
         </div>
         <p id="pairing-status" class="hint"></p>
         <ul id="activity-list" class="item-list mono"></ul>

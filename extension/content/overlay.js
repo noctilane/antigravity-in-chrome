@@ -3,6 +3,7 @@
 
   const HOST_ID = '__antigravity-chrome-overlay';
   const shadowRoots = new WeakMap();
+  const msg = (key, fallback) => globalScope.chrome?.i18n?.getMessage?.(key) || fallback;
   let hideTimer = null;
 
   function ensureHost(doc) {
@@ -65,11 +66,13 @@
       <div class="frame"></div>
       <div class="pill">
         <span class="dot"></span>
-        <span class="label">Antigravity active</span>
-        <button type="button" class="stop-btn">Stop</button>
+        <span class="label"></span>
+        <button type="button" class="stop-btn"></button>
       </div>
     `;
 
+    shadow.querySelector('.label').textContent = msg('overlayActive', 'Antigravity active');
+    shadow.querySelector('.stop-btn').textContent = msg('btnStop', 'Stop');
     shadow.querySelector('.stop-btn')?.addEventListener('click', () => {
       hide(doc);
       try {
@@ -83,7 +86,7 @@
     return host;
   }
 
-  function show(label = 'Antigravity active', autoHideMs = 4000, doc = globalScope.document) {
+  function show(label = msg('overlayActive', 'Antigravity active'), autoHideMs = 4000, doc = globalScope.document) {
     if (!doc) return;
     const host = ensureHost(doc);
     const labelEl = shadowRoots.get(host)?.querySelector('.label');

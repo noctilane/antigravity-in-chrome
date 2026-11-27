@@ -1,8 +1,18 @@
-const MODE_DESCRIPTIONS = {
-  ask: 'Read-only inspection runs automatically; clicks, navigation, form edits, and JS require approval here.',
-  auto: 'Approves actions inside tabs attached to the Antigravity tab group while blocking internal Chrome URLs.',
-  skip_all: 'Runs all tool calls on managed tabs without confirmation prompts.',
-};
+// chrome.i18n picks the browser UI language from _locales/, falling back to en.
+function t(key, substitutions, fallback = '') {
+  return globalThis.chrome?.i18n?.getMessage?.(key, substitutions) || fallback || key;
+}
+
+function applyI18n(root = document) {
+  document.documentElement.lang = globalThis.chrome?.i18n?.getUILanguage?.() || 'en';
+  for (const el of root.querySelectorAll('[data-i18n]')) el.textContent = t(el.dataset.i18n, undefined, el.textContent);
+  for (const el of root.querySelectorAll('[data-i18n-placeholder]')) {
+    el.placeholder = t(el.dataset.i18nPlaceholder, undefined, el.placeholder);
+  }
+  for (const el of root.querySelectorAll('[data-i18n-title]')) el.title = t(el.dataset.i18nTitle, undefined, el.title);
+}
+
+const MODE_DESCRIPTION_KEYS = { ask: 'modeAskDesc', auto: 'modeAutoDesc', skip_all: 'modeAutonomousDesc' };
 
 const els = {
   connBadge: document.getElementById('conn-badge'),
@@ -41,29 +51,29 @@ function render(state, context) {
   const connected = state.connectionStatus.startsWith('connected');
   els.connBadge.textContent =
     state.connectionStatus === 'connected-native'
-      ? 'Connected · Native'
+      ? t('statusConnectedNative')
       : state.connectionStatus === 'connected-ws'
-        ? 'Connected · WS'
+        ? t('statusConnectedWs')
         : state.connectionStatus === 'authenticating-ws'
-          ? 'Pairing…'
-          : 'Disconnected';
+          ? t('statusPairing')
+          : t('statusDisconnected');
   els.connBadge.className = `badge ${connected ? 'badge-ok' : 'badge-off'}`;
 
   els.wsPort.value = state.wsPort || 47321;
-  els.stopBtn.textContent = state.stoppedByUser ? 'Resume' : 'Stop';
+  els.stopBtn.textContent = state.stoppedByUser ? t('btnResume') : t('btnStop');
   els.stopBtn.className = `btn ${state.stoppedByUser ? 'btn-primary' : 'btn-danger'}`;
   els.stopBtn.title = state.stoppedByUser
-    ? 'Agent commands are blocked. Click to let the agent continue.'
-    : 'Abort active agent actions and block further commands';
+    ? t('resumeTitle')
+    : t('stopTitle');
   stoppedByUser = Boolean(state.stoppedByUser);
   els.pairingStatus.textContent = state.pairingConfigured
-    ? 'WebSocket fallback paired. Only a local bridge holding this key can send commands.'
-    : 'WebSocket fallback disabled until paired (Native Messaging works without pairing).';
+    ? t('pairingPaired')
+    : t('pairingUnpaired');
 
   for (const btn of els.modeBtns) {
     btn.classList.toggle('active', btn.dataset.mode === state.permissionMode);
   }
-  els.modeDesc.textContent = MODE_DESCRIPTIONS[state.permissionMode] || '';
+  els.modeDesc.textContent = MODE_DESCRIPTION_KEYS[state.permissionMode] ? t(MODE_DESCRIPTION_KEYS[state.permissionMode]) : '';
 
   // Approvals
   const pending = state.pendingApprovals || [];
@@ -73,14 +83,16 @@ function render(state, context) {
     const card = document.createElement('div');
     card.className = 'approval-card';
     const title = document.createElement('div');
-    title.innerHTML = `<strong>${escapeHtml(item.summary)}</strong> <span class="hint">(${escapeHtml(item.domain)})</span>`;
+    const summary = item.summaryKey ? t(item.summaryKey, item.summaryArgs, item.summary) : item.summary;
+    const domain = item.domain === 'current-tab' ? t('currentTab', undefined, item.domain) : item.domain;
+    title.innerHTML = `<strong>${escapeHtml(summary)}</strong> <span class="hint">(${escapeHtml(domain)})</span>`;
     const actions = document.createElement('div');
     actions.className = 'approval-actions';
 
     for (const [label, decision, cls] of [
-      ['Approve', 'approve', 'btn-primary'],
-      ['Always Allow Site', 'allow_domain', 'btn'],
-      ['Deny', 'deny', 'btn-danger'],
+      [t('btnApprove'), 'approve', 'btn-primary'],
+      [t('btnAllowSite'), 'allow_domain', 'btn'],
+      [t('btnDeny'), 'deny', 'btn-danger'],
     ]) {
       const b = document.createElement('button');
       b.type = 'button';
@@ -102,7 +114,7 @@ function render(state, context) {
     if (context.tabs.length === 0) {
       const empty = document.createElement('li');
       empty.className = 'hint';
-      empty.textContent = 'No tabs attached yet.';
+      empty.textContent = t('noTabs');
       els.tabsList.appendChild(empty);
     } else {
       for (const tab of context.tabs) {
@@ -110,11 +122,11 @@ function render(state, context) {
         li.className = 'item-row';
         const label = document.createElement('span');
         label.className = 'item-title';
-        label.textContent = `[#${tab.tabId}] ${tab.title || tab.url || 'New Tab'}`;
+        label.textContent = `[#${tab.tabId}] ${tab.title || tab.url || t('newTab')}`;
         const detach = document.createElement('button');
         detach.type = 'button';
         detach.className = 'btn';
-        detach.textContent = 'Detach';
+        detach.textContent = t('btnDetach');
         detach.onclick = async () => {
           await sendBg({ type: 'agy:detach-tab', tabId: tab.tabId });
           await refresh();
@@ -206,7 +218,7 @@ els.savePortBtn.addEventListener('click', async () => {
 els.savePairingBtn.addEventListener('click', async () => {
   const res = await sendBg({ type: 'agy:set-pairing-key', pairingKey: els.pairingKey.value });
   els.pairingKey.value = '';
-  if (!res.ok) els.pairingStatus.textContent = res.error || 'Failed to save pairing key';
+  if (!res.ok) els.pairingStatus.textContent = res.error || t('pairingSaveFailed');
   else await refresh();
 });
 
@@ -221,4 +233,5 @@ chrome.runtime.onMessage.addListener((msg) => {
   }
 });
 
+applyI18n();
 void refresh();

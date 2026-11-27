@@ -1,0 +1,167 @@
+{
+  "extName": {
+    "message": "Antigravity in Chrome"
+  },
+  "extDescription": {
+    "message": "Conecta o Google Antigravity à sua sessão do Chrome com grupos de guias, referências de acessibilidade, permissões e painel lateral."
+  },
+  "actionTitle": {
+    "message": "Abrir o painel lateral do Antigravity"
+  },
+  "statusConnectedNative": {
+    "message": "Conectado · Native"
+  },
+  "statusConnectedWs": {
+    "message": "Conectado · WS"
+  },
+  "statusPairing": {
+    "message": "Pareando…"
+  },
+  "statusDisconnected": {
+    "message": "Desconectado"
+  },
+  "btnStop": {
+    "message": "Parar"
+  },
+  "btnResume": {
+    "message": "Retomar"
+  },
+  "stopTitle": {
+    "message": "Interrompe as ações em andamento do agente e bloqueia novos comandos"
+  },
+  "resumeTitle": {
+    "message": "Os comandos do agente estão bloqueados. Clique para deixar o agente continuar."
+  },
+  "pendingApprovals": {
+    "message": "Aprovações pendentes"
+  },
+  "btnApprove": {
+    "message": "Aprovar"
+  },
+  "btnAllowSite": {
+    "message": "Sempre permitir este site"
+  },
+  "btnDeny": {
+    "message": "Negar"
+  },
+  "currentTab": {
+    "message": "guia atual"
+  },
+  "tabGroupHeading": {
+    "message": "Grupo de guias Antigravity"
+  },
+  "btnAttachTab": {
+    "message": "+ Anexar guia atual"
+  },
+  "tabGroupHint": {
+    "message": "O Antigravity só lê e interage com guias dentro do grupo azul Antigravity."
+  },
+  "noTabs": {
+    "message": "Nenhuma guia anexada ainda."
+  },
+  "newTab": {
+    "message": "Nova guia"
+  },
+  "btnDetach": {
+    "message": "Desanexar"
+  },
+  "permissionMode": {
+    "message": "Modo de permissão"
+  },
+  "modeAsk": {
+    "message": "Perguntar"
+  },
+  "modeAuto": {
+    "message": "Automático"
+  },
+  "modeAutonomous": {
+    "message": "Autônomo"
+  },
+  "modeAskDesc": {
+    "message": "A inspeção somente leitura é executada automaticamente; cliques, navegação, edição de formulários e JS precisam de aprovação aqui."
+  },
+  "modeAutoDesc": {
+    "message": "Aprova ações nas guias do grupo Antigravity e bloqueia URLs internas do Chrome."
+  },
+  "modeAutonomousDesc": {
+    "message": "Executa todas as chamadas de ferramentas nas guias gerenciadas sem pedir confirmação."
+  },
+  "savedShortcuts": {
+    "message": "Atalhos salvos"
+  },
+  "shortcutNamePlaceholder": {
+    "message": "Nome do atalho (ex.: staging-smoke)"
+  },
+  "shortcutPromptPlaceholder": {
+    "message": "Instruções do fluxo de trabalho expostas via shortcuts_list..."
+  },
+  "btnSaveShortcut": {
+    "message": "Salvar atalho"
+  },
+  "recentActivity": {
+    "message": "Atividade recente"
+  },
+  "btnReconnect": {
+    "message": "Reconectar"
+  },
+  "bridgePort": {
+    "message": "Porta da ponte"
+  },
+  "btnApply": {
+    "message": "Aplicar"
+  },
+  "bridgePairing": {
+    "message": "Pareamento da ponte"
+  },
+  "btnPair": {
+    "message": "Parear"
+  },
+  "pairingPaired": {
+    "message": "Alternativa WebSocket pareada. Somente uma ponte local com esta chave pode enviar comandos."
+  },
+  "pairingUnpaired": {
+    "message": "A alternativa WebSocket fica desativada até ser pareada (o Native Messaging funciona sem pareamento)."
+  },
+  "pairingSaveFailed": {
+    "message": "Não foi possível salvar a chave de pareamento"
+  },
+  "overlayActive": {
+    "message": "Antigravity ativo"
+  },
+  "summaryNavigate": {
+    "message": "Ir para $URL$",
+    "placeholders": {
+      "url": {
+        "content": "$1",
+        "example": "https://example.com"
+      }
+    }
+  },
+  "summaryFill": {
+    "message": "Preencher $REF$",
+    "placeholders": {
+      "ref": {
+        "content": "$1",
+        "example": "ref_5"
+      }
+    }
+  },
+  "summaryJavascript": {
+    "message": "Executar JavaScript na página"
+  },
+  "summaryAcceptDialog": {
+    "message": "Aceitar a caixa de diálogo"
+  },
+  "summaryDismissDialog": {
+    "message": "Fechar a caixa de diálogo"
+  },
+  "summaryUpload": {
+    "message": "Enviar $FILE$",
+    "placeholders": {
+      "file": {
+        "content": "$1",
+        "example": "avatar.png"
+      }
+    }
+  }
+}

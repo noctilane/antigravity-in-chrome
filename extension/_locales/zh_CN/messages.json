@@ -1,0 +1,167 @@
+{
+  "extName": {
+    "message": "Antigravity in Chrome"
+  },
+  "extDescription": {
+    "message": "通过标签页分组、无障碍引用、权限和侧边栏控件，将 Google Antigravity 连接到你正在使用的 Chrome 会话。"
+  },
+  "actionTitle": {
+    "message": "打开 Antigravity 侧边栏"
+  },
+  "statusConnectedNative": {
+    "message": "已连接 · Native"
+  },
+  "statusConnectedWs": {
+    "message": "已连接 · WS"
+  },
+  "statusPairing": {
+    "message": "正在配对…"
+  },
+  "statusDisconnected": {
+    "message": "未连接"
+  },
+  "btnStop": {
+    "message": "停止"
+  },
+  "btnResume": {
+    "message": "继续"
+  },
+  "stopTitle": {
+    "message": "中止正在进行的代理操作并阻止后续命令"
+  },
+  "resumeTitle": {
+    "message": "代理命令已被阻止。点击以允许代理继续。"
+  },
+  "pendingApprovals": {
+    "message": "待审批"
+  },
+  "btnApprove": {
+    "message": "批准"
+  },
+  "btnAllowSite": {
+    "message": "始终允许此网站"
+  },
+  "btnDeny": {
+    "message": "拒绝"
+  },
+  "currentTab": {
+    "message": "当前标签页"
+  },
+  "tabGroupHeading": {
+    "message": "Antigravity 标签页分组"
+  },
+  "btnAttachTab": {
+    "message": "+ 关联当前标签页"
+  },
+  "tabGroupHint": {
+    "message": "Antigravity 只读取和操作蓝色 Antigravity 标签页分组中的标签页。"
+  },
+  "noTabs": {
+    "message": "尚未关联任何标签页。"
+  },
+  "newTab": {
+    "message": "新标签页"
+  },
+  "btnDetach": {
+    "message": "移除"
+  },
+  "permissionMode": {
+    "message": "权限模式"
+  },
+  "modeAsk": {
+    "message": "询问"
+  },
+  "modeAuto": {
+    "message": "自动"
+  },
+  "modeAutonomous": {
+    "message": "自主"
+  },
+  "modeAskDesc": {
+    "message": "只读检查会自动运行；点击、导航、表单编辑和 JS 需要在此批准。"
+  },
+  "modeAutoDesc": {
+    "message": "自动批准关联到 Antigravity 标签页分组的标签页中的操作，同时阻止 Chrome 内部 URL。"
+  },
+  "modeAutonomousDesc": {
+    "message": "在受管理的标签页上执行所有工具调用，无需确认。"
+  },
+  "savedShortcuts": {
+    "message": "已保存的快捷方式"
+  },
+  "shortcutNamePlaceholder": {
+    "message": "快捷方式名称（例如 staging-smoke）"
+  },
+  "shortcutPromptPlaceholder": {
+    "message": "通过 shortcuts_list 提供的工作流说明..."
+  },
+  "btnSaveShortcut": {
+    "message": "保存快捷方式"
+  },
+  "recentActivity": {
+    "message": "最近活动"
+  },
+  "btnReconnect": {
+    "message": "重新连接"
+  },
+  "bridgePort": {
+    "message": "桥接端口"
+  },
+  "btnApply": {
+    "message": "应用"
+  },
+  "bridgePairing": {
+    "message": "桥接配对"
+  },
+  "btnPair": {
+    "message": "配对"
+  },
+  "pairingPaired": {
+    "message": "WebSocket 备用连接已配对。只有持有此密钥的本地桥接才能发送命令。"
+  },
+  "pairingUnpaired": {
+    "message": "配对前 WebSocket 备用连接处于停用状态（Native Messaging 无需配对）。"
+  },
+  "pairingSaveFailed": {
+    "message": "无法保存配对密钥"
+  },
+  "overlayActive": {
+    "message": "Antigravity 运行中"
+  },
+  "summaryNavigate": {
+    "message": "打开 $URL$",
+    "placeholders": {
+      "url": {
+        "content": "$1",
+        "example": "https://example.com"
+      }
+    }
+  },
+  "summaryFill": {
+    "message": "填写 $REF$",
+    "placeholders": {
+      "ref": {
+        "content": "$1",
+        "example": "ref_5"
+      }
+    }
+  },
+  "summaryJavascript": {
+    "message": "在页面中执行 JavaScript"
+  },
+  "summaryAcceptDialog": {
+    "message": "接受页面对话框"
+  },
+  "summaryDismissDialog": {
+    "message": "关闭页面对话框"
+  },
+  "summaryUpload": {
+    "message": "上传 $FILE$",
+    "placeholders": {
+      "file": {
+        "content": "$1",
+        "example": "avatar.png"
+      }
+    }
+  }
+}

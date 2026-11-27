@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const EXT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'extension');
+const read = (p) => fs.readFileSync(path.join(EXT, p), 'utf8');
+const locales = fs.readdirSync(path.join(EXT, '_locales'));
+const messages = Object.fromEntries(locales.map((l) => [l, JSON.parse(read(`_locales/${l}/messages.json`))]));
+
+test('Every locale defines exactly the English keys with matching placeholders', () => {
+  const manifest = JSON.parse(read('manifest.json'));
+  assert.equal(manifest.default_locale, 'en');
+  assert.ok(locales.length >= 10);
+  const enKeys = Object.keys(messages.en).sort();
+  for (const [locale, msgs] of Object.entries(messages)) {
+    assert.deepEqual(Object.keys(msgs).sort(), enKeys, locale);
+    for (const [key, entry] of Object.entries(msgs)) {
+      assert.ok(entry.message.trim(), `${locale}.${key} is empty`);
+      const used = (entry.message.match(/\$([A-Z_]+)\$/g) || []).map((m) => m.slice(1, -1).toLowerCase()).sort();
+      assert.deepEqual(used, Object.keys(entry.placeholders || {}).sort(), `${locale}.${key} placeholders`);
+    }
+    // Chrome Web Store limits
+    assert.ok(msgs.extName.message.length <= 75, `${locale} name too long`);
+    assert.ok(msgs.extDescription.message.length <= 132, `${locale} description ${msgs.extDescription.message.length} chars`);
+  }
+});
+
+test('Every message key referenced by the extension exists', () => {
+  const refs = new Set();
+  const manifest = read('manifest.json');
+  for (const m of manifest.matchAll(/__MSG_(\w+)__/g)) refs.add(m[1]);
+  for (const m of read('sidepanel/sidepanel.html').matchAll(/data-i18n(?:-placeholder|-title)?="(\w+)"/g)) refs.add(m[1]);
+  for (const m of read('sidepanel/sidepanel.js').matchAll(/\bt\('(\w+)'/g)) refs.add(m[1]);
+  for (const m of read('sidepanel/sidepanel.js').matchAll(/: '(mode\w+Desc)'/g)) refs.add(m[1]);
+  for (const m of read('content/overlay.js').matchAll(/msg\('(\w+)'/g)) refs.add(m[1]);
+  for (const m of read('background/permissions.js').matchAll(/summaryKey: (?:[^'\n]*\? )?'(\w+)'(?: : '(\w+)')?/g)) {
+    refs.add(m[1]);
+    if (m[2]) refs.add(m[2]);
+  }
+  assert.ok(refs.size > 40, `found ${refs.size} references`);
+  for (const key of refs) assert.ok(messages.en[key], `missing en message: ${key}`);
+});

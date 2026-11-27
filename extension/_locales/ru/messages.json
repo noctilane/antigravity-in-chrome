@@ -1,0 +1,167 @@
+{
+  "extName": {
+    "message": "Antigravity in Chrome"
+  },
+  "extDescription": {
+    "message": "Подключает Google Antigravity к вашему сеансу Chrome: группы вкладок, ссылки специальных возможностей, разрешения и боковая панель."
+  },
+  "actionTitle": {
+    "message": "Открыть боковую панель Antigravity"
+  },
+  "statusConnectedNative": {
+    "message": "Подключено · Native"
+  },
+  "statusConnectedWs": {
+    "message": "Подключено · WS"
+  },
+  "statusPairing": {
+    "message": "Сопряжение…"
+  },
+  "statusDisconnected": {
+    "message": "Не подключено"
+  },
+  "btnStop": {
+    "message": "Стоп"
+  },
+  "btnResume": {
+    "message": "Продолжить"
+  },
+  "stopTitle": {
+    "message": "Прервать текущие действия агента и блокировать дальнейшие команды"
+  },
+  "resumeTitle": {
+    "message": "Команды агента заблокированы. Нажмите, чтобы агент продолжил работу."
+  },
+  "pendingApprovals": {
+    "message": "Ожидают подтверждения"
+  },
+  "btnApprove": {
+    "message": "Разрешить"
+  },
+  "btnAllowSite": {
+    "message": "Всегда разрешать этот сайт"
+  },
+  "btnDeny": {
+    "message": "Отклонить"
+  },
+  "currentTab": {
+    "message": "текущая вкладка"
+  },
+  "tabGroupHeading": {
+    "message": "Группа вкладок Antigravity"
+  },
+  "btnAttachTab": {
+    "message": "+ Подключить текущую вкладку"
+  },
+  "tabGroupHint": {
+    "message": "Antigravity читает и использует только вкладки в синей группе Antigravity."
+  },
+  "noTabs": {
+    "message": "Подключённых вкладок пока нет."
+  },
+  "newTab": {
+    "message": "Новая вкладка"
+  },
+  "btnDetach": {
+    "message": "Отключить"
+  },
+  "permissionMode": {
+    "message": "Режим разрешений"
+  },
+  "modeAsk": {
+    "message": "Спрашивать"
+  },
+  "modeAuto": {
+    "message": "Авто"
+  },
+  "modeAutonomous": {
+    "message": "Автономно"
+  },
+  "modeAskDesc": {
+    "message": "Проверка только для чтения выполняется автоматически; клики, переходы, изменение форм и JS требуют подтверждения здесь."
+  },
+  "modeAutoDesc": {
+    "message": "Автоматически разрешает действия во вкладках группы Antigravity и блокирует внутренние URL Chrome."
+  },
+  "modeAutonomousDesc": {
+    "message": "Выполняет все вызовы инструментов во вкладках под управлением без подтверждения."
+  },
+  "savedShortcuts": {
+    "message": "Сохранённые ярлыки"
+  },
+  "shortcutNamePlaceholder": {
+    "message": "Название ярлыка (например, staging-smoke)"
+  },
+  "shortcutPromptPlaceholder": {
+    "message": "Инструкции сценария для shortcuts_list..."
+  },
+  "btnSaveShortcut": {
+    "message": "Сохранить ярлык"
+  },
+  "recentActivity": {
+    "message": "Недавние действия"
+  },
+  "btnReconnect": {
+    "message": "Переподключить"
+  },
+  "bridgePort": {
+    "message": "Порт моста"
+  },
+  "btnApply": {
+    "message": "Применить"
+  },
+  "bridgePairing": {
+    "message": "Сопряжение моста"
+  },
+  "btnPair": {
+    "message": "Сопрячь"
+  },
+  "pairingPaired": {
+    "message": "Резервный WebSocket сопряжён. Отправлять команды может только локальный мост с этим ключом."
+  },
+  "pairingUnpaired": {
+    "message": "Резервный WebSocket отключён до сопряжения (Native Messaging работает без сопряжения)."
+  },
+  "pairingSaveFailed": {
+    "message": "Не удалось сохранить ключ сопряжения"
+  },
+  "overlayActive": {
+    "message": "Antigravity активен"
+  },
+  "summaryNavigate": {
+    "message": "Перейти на $URL$",
+    "placeholders": {
+      "url": {
+        "content": "$1",
+        "example": "https://example.com"
+      }
+    }
+  },
+  "summaryFill": {
+    "message": "Заполнить $REF$",
+    "placeholders": {
+      "ref": {
+        "content": "$1",
+        "example": "ref_5"
+      }
+    }
+  },
+  "summaryJavascript": {
+    "message": "Выполнить JavaScript на странице"
+  },
+  "summaryAcceptDialog": {
+    "message": "Принять диалог страницы"
+  },
+  "summaryDismissDialog": {
+    "message": "Закрыть диалог страницы"
+  },
+  "summaryUpload": {
+    "message": "Загрузить $FILE$",
+    "placeholders": {
+      "file": {
+        "content": "$1",
+        "example": "avatar.png"
+      }
+    }
+  }
+}
