@@ -1,0 +1,269 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import '../extension/content/dom-agent.js';
+import '../extension/content/page-monitors.js';
+
+class MiniElement {
+  constructor(tagName, attrs = {}, children = []) {
+    this.nodeType = 1;
+    this.tagName = tagName.toUpperCase();
+    this.attrs = { ...attrs };
+    this.id = attrs.id || '';
+    this.hidden = Boolean(attrs.hidden);
+    this.disabled = Boolean(attrs.disabled);
+    this.checked = Boolean(attrs.checked);
+    this.value = attrs.value ?? '';
+    this.type = attrs.type || '';
+    this.parentElement = null;
+    this.ownerDocument = null;
+    this.isConnected = true;
+    this.events = [];
+    this.childNodes = [];
+    for (const c of children) this.appendChild(c);
+  }
+
+  appendChild(child) {
+    if (typeof child === 'string') {
+      this.childNodes.push({ nodeType: 3, nodeValue: child });
+    } else {
+      child.parentElement = this;
+      this.childNodes.push(child);
+    }
+    return child;
+  }
+
+  get children() {
+    return this.childNodes.filter((n) => n.nodeType === 1);
+  }
+
+  get options() {
+    return this.tagName === 'SELECT' ? this.children.filter((c) => c.tagName === 'OPTION') : undefined;
+  }
+
+  get textContent() {
+    return this.childNodes.map((n) => (n.nodeType === 3 ? n.nodeValue : n.textContent)).join('');
+  }
+
+  set textContent(val) {
+    this.childNodes = [{ nodeType: 3, nodeValue: String(val) }];
+  }
+
+  getAttribute(name) {
+    if (name === 'id') return this.id || null;
+    return name in this.attrs ? String(this.attrs[name]) : null;
+  }
+
+  closest(selector) {
+    let cur = this;
+    while (cur) {
+      if (cur.tagName.toLowerCase() === selector.toLowerCase()) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  getBoundingClientRect() {
+    return this.attrs._rect || { left: 20, top: 40, width: 100, height: 32 };
+  }
+
+  dispatchEvent(evt) {
+    this.events.push(evt.type);
+    return true;
+  }
+
+  querySelector(sel) {
+    return this.querySelectorAll(sel)[0] || null;
+  }
+
+  querySelectorAll(sel) {
+    const out = [];
+    const matchSel = (el, s) => {
+      if (s === '*') return true;
+      if (s === 'input[type="file"]') return el.tagName === 'INPUT' && el.type === 'file';
+      const labelMatch = s.match(/^label\[for="(.+)"\]$/);
+      if (labelMatch) return el.tagName === 'LABEL' && el.getAttribute('for') === labelMatch[1];
+      return s.split(',').some((part) => {
+        const trimmed = part.trim();
+        if (trimmed === '[role="main"]') return el.getAttribute('role') === 'main';
+        return el.tagName.toLowerCase() === trimmed.toLowerCase();
+      });
+    };
+    const walk = (node) => {
+      for (const ch of node.children) {
+        if (matchSel(ch, sel)) out.push(ch);
+        walk(ch);
+      }
+    };
+    walk(this);
+    return out;
+  }
+}
+
+function buildSampleDoc() {
+  const emailInput = new MiniElement('input', { id: 'email', type: 'email', placeholder: 'you@company.com' });
+  const emailLabel = new MiniElement('label', { for: 'email' }, ['Work Email']);
+  const roleSelect = new MiniElement('select', { id: 'role', 'aria-label': 'Team Role', value: 'viewer' }, [
+    new MiniElement('option', { value: 'viewer' }, ['Viewer']),
+    new MiniElement('option', { value: 'admin' }, ['Administrator']),
+  ]);
+  const rememberCheck = new MiniElement('input', { type: 'checkbox', 'aria-label': 'Remember session' });
+  const fileInput = new MiniElement('input', { type: 'file', 'aria-label': 'Avatar upload' });
+  const submitBtn = new MiniElement('button', { _rect: { left: 100, top: 200, width: 120, height: 40 } }, ['Sign In']);
+  const secretHidden = new MiniElement('div', { hidden: true }, ['Should never appear']);
+
+  const main = new MiniElement('main', {}, [
+    new MiniElement('h1', {}, ['Account Portal']),
+    new MiniElement('p', {}, ['Sign in with your organization credentials.']),
+    emailLabel,
+    emailInput,
+    roleSelect,
+    rememberCheck,
+    fileInput,
+    submitBtn,
+    secretHidden,
+  ]);
+  const body = new MiniElement('body', {}, [main]);
+
+  class FakeDataTransfer {
+    constructor() {
+      const files = [];
+      this.files = files;
+      this.items = { add: (f) => files.push(f) };
+    }
+  }
+
+  const doc = {
+    title: 'Account Portal',
+    location: { href: 'https://portal.example.com/login' },
+    body,
+    documentElement: body,
+    defaultView: {
+      innerWidth: 1440,
+      innerHeight: 900,
+      Event,
+      File,
+      DataTransfer: FakeDataTransfer,
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    },
+    getElementById: (id) => body.querySelectorAll('*').find((e) => e.id === id) || null,
+    querySelector: (s) => body.querySelector(s),
+    querySelectorAll: (s) => body.querySelectorAll(s),
+  };
+  return { doc, emailInput, roleSelect, rememberCheck, fileInput, submitBtn };
+}
+
+test('DOM agent readPage, findElements, getPageText, formInput, and uploadFile work end-to-end', () => {
+  const { doc, emailInput, roleSelect, rememberCheck, fileInput } = buildSampleDoc();
+  const agent = globalThis.__agyCreateDomAgent(doc);
+
+  // 1. Semantic + interactive tree with stable refs, skipping hidden nodes
+  const full = agent.readPage({ filter: 'all' });
+  assert.match(full.tree, /heading "Account Portal" \[level=1\]/);
+  assert.match(full.tree, /\[ref_1\] textbox "Work Email"/);
+  assert.doesNotMatch(full.tree, /Should never appear/);
+
+  const interactiveOnly = agent.readPage({ filter: 'interactive' });
+  assert.doesNotMatch(interactiveOnly.tree, /heading "Account Portal"/);
+  assert.match(interactiveOnly.tree, /\[ref_1\] textbox "Work Email"/);
+
+  // 2. Natural-language find reuses exact ref IDs and computes click center
+  const found = agent.findElements({ query: 'sign in button' });
+  assert.ok(found.count >= 1);
+  assert.equal(found.matches[0].name, 'Sign In');
+  assert.deepEqual(found.matches[0].center, [160, 220]);
+
+  // 3. Clean readable article/main text extraction
+  const pageText = agent.getPageText();
+  assert.match(pageText.text, /# Account Portal/);
+  assert.match(pageText.text, /Sign in with your organization credentials\./);
+
+  // 4. Form input across textbox, select (by visible option text), and checkbox
+  agent.formInput({ ref: 'ref_1', value: 'alice@example.com' });
+  assert.equal(emailInput.value, 'alice@example.com');
+  assert.deepEqual(emailInput.events, ['input', 'change']);
+
+  const selectRef = agent.findElements({ query: 'Team Role' }).matches[0].ref;
+  agent.formInput({ ref: selectRef, value: 'Administrator' });
+  assert.equal(roleSelect.value, 'admin');
+
+  const checkRef = agent.findElements({ query: 'Remember session' }).matches[0].ref;
+  agent.formInput({ ref: checkRef, value: true });
+  assert.equal(rememberCheck.checked, true);
+
+  // 5. File upload via DataTransfer into <input type="file">
+  const fileRef = agent.findElements({ query: 'Avatar upload' }).matches[0].ref;
+  const uploadRes = agent.uploadFile({
+    ref: fileRef,
+    fileName: 'avatar.png',
+    mimeType: 'image/png',
+    base64Data: Buffer.from('PNGDATA').toString('base64'),
+  });
+  assert.equal(uploadRes.mode, 'file-input');
+  assert.equal(fileInput.files.length, 1);
+  assert.equal(fileInput.files[0].name, 'avatar.png');
+
+  // 6. Synthetic DOM fallback actions (click, hover, scroll, type)
+  let clicked = false;
+  doc.getElementById('email').focus = () => {
+    doc.activeElement = emailInput;
+  };
+  const btnRef = agent.findElements({ query: 'Sign In' }).matches[0].ref;
+  const btnEl = agent.resolveRef(btnRef);
+  btnEl.click = () => {
+    clicked = true;
+  };
+  agent.syntheticDomAction({ action: 'left_click', ref: btnRef });
+  assert.equal(clicked, true);
+  agent.syntheticDomAction({ action: 'hover', ref: btnRef });
+  doc.defaultView.scrollBy = () => {};
+  assert.equal(agent.syntheticDomAction({ action: 'scroll', scroll_direction: 'down', scroll_amount: 2 }).dy, 240);
+  doc.activeElement = emailInput;
+  agent.syntheticDomAction({ action: 'type', ref: 'ref_1', text: '.kr' });
+  assert.equal(emailInput.value, 'alice@example.com.kr');
+});
+
+test('Page monitors capture and filter console errors and fetch requests with ring buffer clear', async () => {
+  const listeners = {};
+  class FakeXHR {
+    open(_m, _u) {}
+    addEventListener(evt, cb) {
+      if (evt === 'loadend') this._onloadend = cb;
+    }
+    send() {
+      this.status = 201;
+      this._onloadend?.();
+    }
+  }
+  const fakeWindow = {
+    console: { log() {}, warn() {}, error() {}, info() {}, debug() {} },
+    XMLHttpRequest: FakeXHR,
+    addEventListener(type, fn) {
+      listeners[type] = fn;
+    },
+    async fetch(url, init) {
+      return { status: url.includes('/fail') ? 500 : 200, ok: !url.includes('/fail') };
+    },
+  };
+
+  const monitors = globalThis.__agyInstallMonitors(fakeWindow);
+  fakeWindow.console.log('boot complete');
+  fakeWindow.console.error('Auth token expired');
+  listeners.error?.({ message: 'ReferenceError: foo is not defined', filename: 'app.js', lineno: 12 });
+
+  await fakeWindow.fetch('https://api.example.com/v1/users', { method: 'POST' });
+  await fakeWindow.fetch('https://api.example.com/v1/fail');
+  const xhr = new fakeWindow.XMLHttpRequest();
+  xhr.open('PUT', 'https://api.example.com/v1/users/1');
+  xhr.send();
+
+  const errOnly = monitors.readConsole({ onlyErrors: true });
+  assert.equal(errOnly.count, 2);
+  assert.match(errOnly.messages[0].text, /Auth token expired/);
+
+  const netFiltered = monitors.readNetwork({ urlPattern: '/users', clear: true });
+  assert.equal(netFiltered.count, 2);
+  assert.equal(netFiltered.requests[0].method, 'POST');
+  assert.equal(netFiltered.requests[1].type, 'xhr');
+  assert.equal(monitors.readNetwork().count, 0);
+});

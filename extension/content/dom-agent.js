@@ -1,0 +1,580 @@
+(function initAgyDomAgent(globalScope) {
+  if (globalScope.__agyDomAgent) return;
+
+  const INTERACTIVE_TAGS = new Set(['a', 'button', 'input', 'select', 'textarea', 'summary', 'details']);
+  const INTERACTIVE_ROLES = new Set([
+    'button',
+    'link',
+    'textbox',
+    'searchbox',
+    'checkbox',
+    'radio',
+    'switch',
+    'combobox',
+    'listbox',
+    'option',
+    'menuitem',
+    'menuitemcheckbox',
+    'menuitemradio',
+    'tab',
+    'slider',
+    'spinbutton',
+  ]);
+  const SKIP_TAGS = new Set(['script', 'style', 'noscript', 'template', 'svg', 'path', 'head', 'meta', 'link']);
+
+  function createAgentInstance(doc) {
+    let nextRefCounter = 1;
+    const refToEl = new Map();
+    const elToRef = new WeakMap();
+
+    function assignRef(el) {
+      let existing = elToRef.get(el);
+      if (existing) {
+        refToEl.set(existing, el);
+        return existing;
+      }
+      const ref = `ref_${nextRefCounter++}`;
+      elToRef.set(el, ref);
+      refToEl.set(ref, el);
+      return ref;
+    }
+
+    function resolveRef(ref) {
+      const el = refToEl.get(ref);
+      if (!el || (el.isConnected === false)) {
+        refToEl.delete(ref);
+        return null;
+      }
+      return el;
+    }
+
+    function getTag(el) {
+      return (el.tagName || '').toLowerCase();
+    }
+
+    function isVisible(el) {
+      if (!el || el.nodeType !== 1) return false;
+      if (el.hidden || el.getAttribute?.('aria-hidden') === 'true') return false;
+      const win = doc.defaultView || globalScope;
+      if (typeof win.getComputedStyle === 'function') {
+        const style = win.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    function inferRole(el) {
+      const explicit = el.getAttribute?.('role');
+      if (explicit) return explicit.trim().split(/\s+/)[0];
+      const tag = getTag(el);
+      if (tag === 'a' && el.getAttribute?.('href') !== null) return 'link';
+      if (tag === 'button') return 'button';
+      if (tag === 'textarea') return 'textbox';
+      if (tag === 'select') return 'combobox';
+      if (tag === 'option') return 'option';
+      if (tag === 'img') return 'img';
+      if (tag === 'nav') return 'navigation';
+      if (tag === 'main') return 'main';
+      if (tag === 'article') return 'article';
+      if (tag === 'form') return 'form';
+      if (/^h[1-6]$/.test(tag)) return 'heading';
+      if (tag === 'input') {
+        const type = (el.getAttribute?.('type') || el.type || 'text').toLowerCase();
+        if (type === 'checkbox') return 'checkbox';
+        if (type === 'radio') return 'radio';
+        if (type === 'button' || type === 'submit' || type === 'reset') return 'button';
+        if (type === 'search') return 'searchbox';
+        if (type === 'range') return 'slider';
+        if (type === 'number') return 'spinbutton';
+        if (type === 'hidden') return 'hidden';
+        return 'textbox';
+      }
+      return tag;
+    }
+
+    function isInteractive(el, role) {
+      const tag = getTag(el);
+      if (tag === 'input' && (el.getAttribute?.('type') || '').toLowerCase() === 'hidden') return false;
+      if (INTERACTIVE_TAGS.has(tag) || INTERACTIVE_ROLES.has(role)) return true;
+      if (el.isContentEditable || el.getAttribute?.('contenteditable') === 'true') return true;
+      const tabIndex = el.getAttribute?.('tabindex');
+      if (tabIndex !== null && tabIndex !== undefined && Number(tabIndex) >= 0) return true;
+      if (typeof el.onclick === 'function' || el.getAttribute?.('onclick')) return true;
+      return false;
+    }
+
+    function normalizeText(str, maxLen = 140) {
+      const collapsed = String(str || '').replace(/\s+/g, ' ').trim();
+      return collapsed.length > maxLen ? collapsed.slice(0, maxLen - 1) + '…' : collapsed;
+    }
+
+    function visibleTextOf(el) {
+      let out = '';
+      for (const node of el.childNodes || []) {
+        if (node.nodeType === 3) {
+          out += ' ' + node.nodeValue;
+        } else if (node.nodeType === 1 && !SKIP_TAGS.has(getTag(node)) && isVisible(node)) {
+          out += ' ' + visibleTextOf(node);
+        }
+      }
+      return normalizeText(out);
+    }
+
+    function getExplicitLabel(el) {
+      const ariaLabel = el.getAttribute?.('aria-label');
+      if (ariaLabel) return normalizeText(ariaLabel);
+
+      const labelledBy = el.getAttribute?.('aria-labelledby');
+      if (labelledBy && doc.getElementById) {
+        const parts = labelledBy
+          .split(/\s+/)
+          .map((id) => doc.getElementById(id)?.textContent || '')
+          .filter(Boolean);
+        if (parts.length) return normalizeText(parts.join(' '));
+      }
+      return '';
+    }
+
+    function getAccessibleName(el) {
+      const explicit = getExplicitLabel(el);
+      if (explicit) return explicit;
+
+      const id = el.id || el.getAttribute?.('id');
+      if (id && doc.querySelector) {
+        const escaped = id.replace(/"/g, '\\"');
+        const assocLabel = doc.querySelector(`label[for="${escaped}"]`);
+        if (assocLabel) return visibleTextOf(assocLabel);
+      }
+
+      const parentLabel = el.closest?.('label');
+      if (parentLabel) {
+        return visibleTextOf(parentLabel);
+      }
+
+      const tag = getTag(el);
+      if (tag === 'input' || tag === 'textarea') {
+        return normalizeText(
+          el.getAttribute?.('placeholder') || el.getAttribute?.('title') || el.getAttribute?.('name') || el.value || '',
+        );
+      }
+      if (tag === 'img') {
+        return normalizeText(el.getAttribute?.('alt') || el.getAttribute?.('title') || '');
+      }
+
+      return visibleTextOf(el) || normalizeText(el.getAttribute?.('title') ?? '');
+    }
+
+    function getRect(el) {
+      if (typeof el.getBoundingClientRect !== 'function') {
+        return { x: 0, y: 0, width: 0, height: 0 };
+      }
+      const r = el.getBoundingClientRect();
+      return {
+        x: Math.round(r.left),
+        y: Math.round(r.top),
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+      };
+    }
+
+    function directTextOf(el) {
+      let out = '';
+      for (const node of el.childNodes || []) {
+        if (node.nodeType === 3) out += ' ' + node.nodeValue;
+      }
+      return normalizeText(out, 200);
+    }
+
+    function readPage({ filter = 'all', depth = 14, ref_id, max_chars = 40000 } = {}) {
+      let root = doc.body || doc.documentElement;
+      if (ref_id) {
+        const target = resolveRef(ref_id);
+        if (!target) throw new Error(`Element ${ref_id} not found or detached. Call read_page again.`);
+        root = target;
+      }
+      if (!root) return { title: doc.title || '', url: doc.location?.href || '', tree: '' };
+
+      const lines = [];
+      let totalChars = 0;
+      let truncated = false;
+
+      function visit(el, currentDepth, indent) {
+        if (truncated || currentDepth > depth || !el || el.nodeType !== 1) return;
+        const tag = getTag(el);
+        if (SKIP_TAGS.has(tag) || el.id === '__antigravity-chrome-overlay') return;
+        if (!isVisible(el)) return;
+
+        const role = inferRole(el);
+        if (role === 'hidden') return;
+
+        const interactive = isInteractive(el, role);
+        const semantic =
+          interactive ||
+          /^h[1-6]$/.test(tag) ||
+          ['main', 'navigation', 'article', 'form', 'img', 'option', 'p', 'li', 'td', 'th', 'label'].includes(role) ||
+          ['p', 'li', 'td', 'th'].includes(tag);
+
+        let nextIndent = indent;
+        const shouldEmit = filter === 'interactive' ? interactive : semantic;
+
+        const isLandmarkContainer = ['main', 'navigation', 'article', 'form'].includes(role);
+
+        if (shouldEmit) {
+          const name = interactive
+            ? getAccessibleName(el)
+            : isLandmarkContainer
+              ? getExplicitLabel(el)
+              : normalizeText(directTextOf(el) || visibleTextOf(el));
+          if (interactive || isLandmarkContainer || name) {
+            const parts = [];
+            if (interactive) {
+              parts.push(`[${assignRef(el)}]`);
+            }
+            parts.push(role);
+            if (name) parts.push(`"${name}"`);
+            if (/^h[1-6]$/.test(tag)) parts.push(`[level=${tag[1]}]`);
+            if (tag === 'a' && el.getAttribute?.('href')) {
+              parts.push(`href="${normalizeText(el.getAttribute('href'), 80)}"`);
+            }
+            if ('value' in el && el.value !== undefined && el.value !== '' && tag !== 'button') {
+              const type = (el.getAttribute?.('type') || '').toLowerCase();
+              parts.push(`value="${type === 'password' ? '••••••••' : normalizeText(el.value, 60)}"`);
+            }
+            if ((role === 'checkbox' || role === 'radio') && el.checked !== undefined) {
+              parts.push(`checked=${Boolean(el.checked)}`);
+            }
+            if (el.disabled) parts.push('disabled');
+
+            const line = `${'  '.repeat(indent)}${parts.join(' ')}`;
+            if (totalChars + line.length + 1 > max_chars) {
+              lines.push('... [truncated due to max_chars; pass ref_id or filter="interactive"]');
+              truncated = true;
+              return;
+            }
+            lines.push(line);
+            totalChars += line.length + 1;
+            nextIndent = indent + 1;
+          }
+        }
+
+        // Leaf interactive elements like buttons/links don't need redundant child text lines unless containing controls
+        for (const child of el.children || []) {
+          if (interactive && !isInteractive(child, inferRole(child)) && (child.children?.length ?? 0) === 0) {
+            continue;
+          }
+          visit(child, currentDepth + 1, nextIndent);
+        }
+      }
+
+      visit(root, 0, 0);
+      const win = doc.defaultView || globalScope;
+      return {
+        title: doc.title || '',
+        url: doc.location?.href || '',
+        viewportWidth: win.innerWidth || 0,
+        viewportHeight: win.innerHeight || 0,
+        tree: lines.join('\n'),
+      };
+    }
+
+    function findElements({ query, limit = 20 } = {}) {
+      const q = String(query || '').trim();
+      if (!q) return { matches: [] };
+      const qLower = q.toLowerCase();
+      const tokens = qLower.split(/\s+/).filter(Boolean);
+
+      const cssMatches = new Set();
+      try {
+        for (const el of doc.querySelectorAll(q)) {
+          cssMatches.add(el);
+        }
+      } catch {
+        // Not a valid CSS selector; use semantic/text search
+      }
+
+      const scored = [];
+      const allEls = doc.querySelectorAll ? doc.querySelectorAll('*') : [];
+      for (const el of allEls) {
+        const tag = getTag(el);
+        if (SKIP_TAGS.has(tag) || el.id === '__antigravity-chrome-overlay' || !isVisible(el)) continue;
+
+        const role = inferRole(el);
+        if (role === 'hidden') continue;
+
+        const name = getAccessibleName(el);
+        const placeholder = el.getAttribute?.('placeholder') || '';
+        const idAttr = el.id || '';
+        const testId = el.getAttribute?.('data-testid') || '';
+        const haystack = `${role} ${tag} ${name} ${placeholder} ${idAttr} ${testId}`.toLowerCase();
+
+        let score = 0;
+        if (cssMatches.has(el)) score += 100;
+        if (name.toLowerCase() === qLower) score += 80;
+        else if (name.toLowerCase().includes(qLower)) score += 50;
+        if (tokens.every((t) => haystack.includes(t))) score += 35;
+
+        if (score > 0) {
+          if (isInteractive(el, role)) score += 15;
+          scored.push({ el, role, tag, name, score });
+        }
+      }
+
+      scored.sort((a, b) => b.score - a.score);
+      const matches = scored.slice(0, limit).map(({ el, role, tag, name }) => {
+        const rect = getRect(el);
+        return {
+          ref: assignRef(el),
+          role,
+          tag,
+          name,
+          value: 'value' in el && el.value !== undefined ? String(el.value) : undefined,
+          rect,
+          center: [Math.round(rect.x + rect.width / 2), Math.round(rect.y + rect.height / 2)],
+        };
+      });
+
+      return { query: q, count: matches.length, matches };
+    }
+
+    function getPageText({ max_chars = 30000 } = {}) {
+      const root =
+        doc.querySelector?.('main, article, [role="main"]') ||
+        doc.body ||
+        doc.documentElement;
+      if (!root) return { title: doc.title || '', url: doc.location?.href || '', text: '' };
+
+      const blocks = [];
+      function walk(node) {
+        if (!node) return;
+        if (node.nodeType === 3) {
+          const t = node.nodeValue.replace(/\s+/g, ' ');
+          if (t.trim()) blocks.push(t);
+          return;
+        }
+        if (node.nodeType !== 1) return;
+        const tag = getTag(node);
+        if (SKIP_TAGS.has(tag) || node.id === '__antigravity-chrome-overlay' || !isVisible(node)) return;
+
+        const isHeading = /^h[1-6]$/.test(tag);
+        const isBlock = isHeading || ['p', 'div', 'section', 'article', 'li', 'tr', 'blockquote', 'pre'].includes(tag);
+        if (isBlock) blocks.push('\n');
+        if (isHeading) blocks.push('#'.repeat(Number(tag[1])) + ' ');
+        if (tag === 'li') blocks.push('- ');
+
+        for (const child of node.childNodes || []) {
+          walk(child);
+        }
+        if (isBlock) blocks.push('\n');
+      }
+
+      walk(root);
+      const cleaned = blocks
+        .join('')
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim()
+        .slice(0, max_chars);
+
+      return {
+        title: doc.title || '',
+        url: doc.location?.href || '',
+        text: cleaned,
+      };
+    }
+
+    function setNativeValue(el, newValue) {
+      const win = doc.defaultView || globalScope;
+      const proto =
+        getTag(el) === 'textarea'
+          ? win.HTMLTextAreaElement?.prototype
+          : win.HTMLInputElement?.prototype;
+      const descriptor = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+      if (descriptor?.set) {
+        descriptor.set.call(el, newValue);
+      } else {
+        el.value = newValue;
+      }
+    }
+
+    function dispatchBubblingEvent(el, type) {
+      const win = doc.defaultView || globalScope;
+      const EventCtor = win.Event || Event;
+      el.dispatchEvent(new EventCtor(type, { bubbles: true, cancelable: true }));
+    }
+
+    function formInput({ ref, value }) {
+      const el = resolveRef(ref);
+      if (!el) {
+        throw new Error(`Element ${ref} not found or stale. Call read_page or find to refresh refs.`);
+      }
+      el.scrollIntoView?.({ block: 'center', inline: 'center' });
+      el.focus?.();
+
+      const tag = getTag(el);
+      const inputType = (el.getAttribute?.('type') || el.type || '').toLowerCase();
+
+      if (tag === 'input' && (inputType === 'checkbox' || inputType === 'radio')) {
+        const desired = typeof value === 'string' ? value.toLowerCase() === 'true' : Boolean(value);
+        el.checked = desired;
+        dispatchBubblingEvent(el, 'input');
+        dispatchBubblingEvent(el, 'change');
+        return { ref, tag, type: inputType, checked: el.checked };
+      }
+
+      if (tag === 'select') {
+        const strVal = String(value);
+        const options = Array.from(el.options || el.querySelectorAll?.('option') || []);
+        const match =
+          options.find((o) => o.value === strVal) ||
+          options.find((o) => normalizeText(o.textContent).toLowerCase() === strVal.toLowerCase());
+        if (!match) {
+          throw new Error(`Option "${strVal}" not found in <select> ${ref}`);
+        }
+        el.value = match.value;
+        match.selected = true;
+        dispatchBubblingEvent(el, 'input');
+        dispatchBubblingEvent(el, 'change');
+        return { ref, tag, value: el.value };
+      }
+
+      if (el.isContentEditable || el.getAttribute?.('contenteditable') === 'true') {
+        el.textContent = String(value);
+        dispatchBubblingEvent(el, 'input');
+        dispatchBubblingEvent(el, 'change');
+        return { ref, tag, contentEditable: true, value: el.textContent };
+      }
+
+      setNativeValue(el, String(value));
+      dispatchBubblingEvent(el, 'input');
+      dispatchBubblingEvent(el, 'change');
+      return { ref, tag, value: el.value };
+    }
+
+    function locateTarget({ ref, coordinate }) {
+      if (ref) {
+        const el = resolveRef(ref);
+        if (!el) throw new Error(`Element ${ref} not found or stale. Call read_page to refresh refs.`);
+        el.scrollIntoView?.({ block: 'center', inline: 'center' });
+        const rect = getRect(el);
+        return {
+          el,
+          x: Math.round(rect.x + rect.width / 2),
+          y: Math.round(rect.y + rect.height / 2),
+          rect,
+        };
+      }
+      if (Array.isArray(coordinate) && coordinate.length === 2) {
+        const [x, y] = coordinate;
+        const el = doc.elementFromPoint ? doc.elementFromPoint(x, y) : null;
+        return { el, x, y, rect: el ? getRect(el) : null };
+      }
+      return { el: doc.activeElement || doc.body, x: 0, y: 0, rect: null };
+    }
+
+    function syntheticDomAction(params) {
+      const { action, text, scroll_direction = 'down', scroll_amount = 3 } = params;
+      const target = locateTarget(params);
+      const el = target.el;
+      const win = doc.defaultView || globalScope;
+
+      if (action === 'scroll') {
+        const px = (scroll_amount || 3) * 120;
+        const dx = scroll_direction === 'left' ? -px : scroll_direction === 'right' ? px : 0;
+        const dy = scroll_direction === 'up' ? -px : scroll_direction === 'down' ? px : 0;
+        if (el && el !== doc.body && el.scrollHeight > el.clientHeight) {
+          el.scrollBy?.(dx, dy);
+        } else {
+          win.scrollBy?.(dx, dy);
+        }
+        return { scrolled: true, dx, dy };
+      }
+
+      if (!el) throw new Error('No target element found at specified ref/coordinate');
+
+      if (action === 'left_click' || action === 'double_click') {
+        el.focus?.();
+        el.click?.();
+        if (action === 'double_click') dispatchBubblingEvent(el, 'dblclick');
+        return { clicked: true, x: target.x, y: target.y };
+      }
+
+      if (action === 'hover') {
+        dispatchBubblingEvent(el, 'mouseover');
+        dispatchBubblingEvent(el, 'mouseenter');
+        return { hovered: true, x: target.x, y: target.y };
+      }
+
+      if (action === 'type' && typeof text === 'string') {
+        const active = doc.activeElement && doc.activeElement !== doc.body ? doc.activeElement : el;
+        if ('value' in active) {
+          setNativeValue(active, (active.value || '') + text);
+          dispatchBubblingEvent(active, 'input');
+          dispatchBubblingEvent(active, 'change');
+        }
+        return { typed: text.length };
+      }
+
+      return { ok: true, x: target.x, y: target.y };
+    }
+
+    function uploadFile({ ref, coordinate, fileName, mimeType, base64Data }) {
+      const target = locateTarget({ ref, coordinate });
+      const el = target.el;
+      if (!el) throw new Error('Target element for upload_image not found');
+
+      const binary = atob(base64Data);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+
+      const win = doc.defaultView || globalScope;
+      const FileCtor = win.File || File;
+      const DataTransferCtor = win.DataTransfer || globalScope.DataTransfer;
+      const file = new FileCtor([bytes], fileName, { type: mimeType });
+
+      const fileInput =
+        getTag(el) === 'input' && (el.type || '').toLowerCase() === 'file'
+          ? el
+          : el.querySelector?.('input[type="file"]');
+
+      if (fileInput && DataTransferCtor) {
+        const dt = new DataTransferCtor();
+        dt.items.add(file);
+        fileInput.files = dt.files;
+        dispatchBubblingEvent(fileInput, 'input');
+        dispatchBubblingEvent(fileInput, 'change');
+        return { uploaded: true, mode: 'file-input', fileName, size: bytes.length };
+      }
+
+      if (DataTransferCtor) {
+        const dt = new DataTransferCtor();
+        dt.items.add(file);
+        for (const evtName of ['dragenter', 'dragover', 'drop']) {
+          const evt = new (win.Event || Event)(evtName, { bubbles: true, cancelable: true });
+          Object.defineProperty(evt, 'dataTransfer', { value: dt });
+          el.dispatchEvent(evt);
+        }
+        return { uploaded: true, mode: 'dropzone', fileName, size: bytes.length };
+      }
+
+      throw new Error('DataTransfer API unavailable in target context');
+    }
+
+    return {
+      readPage,
+      findElements,
+      getPageText,
+      formInput,
+      locateTarget,
+      syntheticDomAction,
+      uploadFile,
+      resolveRef,
+    };
+  }
+
+  globalScope.__agyCreateDomAgent = createAgentInstance;
+  if (globalScope.document) {
+    globalScope.__agyDomAgent = createAgentInstance(globalScope.document);
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : window);
