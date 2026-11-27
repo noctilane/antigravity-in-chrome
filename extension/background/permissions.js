@@ -143,8 +143,10 @@ export class PermissionController {
     if (!item) return false;
     this.pendingApprovals.delete(id);
 
-    if (decision === 'allow_domain' && item.domain && item.domain !== 'current-tab') {
-      await this.allowDomain(item.domain);
+    if (decision === 'allow_domain') {
+      if (item.domain && item.domain !== 'current-tab') {
+        await this.allowDomain(item.domain);
+      }
       item.resolve(true);
     } else if (decision === 'approve') {
       item.resolve(true);

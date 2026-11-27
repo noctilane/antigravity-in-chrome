@@ -752,6 +752,104 @@ test('navigate settles for same-document changes and cleans up when navigation f
   assert.ok(Date.now() - t0 < 1000, 'should not wait for the 20s timeout');
   await assert.rejects(tm.navigate({ tabId: 5, url: 'back' }), /Cannot go back/);
   assert.equal(listeners.size, 0); // watcher removed on failure
+
+  // Closing the tab mid-navigation settles immediately with a clear error
+  const removedListeners = new Set();
+  let tabExists = true;
+  chromeApi.tabs.onRemoved = { addListener: (fn) => removedListeners.add(fn), removeListener: (fn) => removedListeners.delete(fn) };
+  chromeApi.tabs.get = async () => (tabExists ? tab : null);
+  chromeApi.tabs.update = async () => {
+    setTimeout(() => {
+      tabExists = false;
+      removedListeners.forEach((fn) => fn(5));
+    }, 5);
+  };
+  const tClose = Date.now();
+  await assert.rejects(tm.navigate({ tabId: 5, url: 'https://app.example.com/slow' }), /closed during navigation/);
+  assert.ok(Date.now() - tClose < 500);
+  assert.equal(removedListeners.size, 0);
+});
+
+test('Concurrent CDP attach deduplicates, javascript_tool handles expressions/blocks/CSP, and errors clean up', async () => {
+  const mock = createMockChrome();
+  let attachCalls = 0;
+  mock.api.debugger.attach = async () => {
+    attachCalls++;
+    await new Promise((r) => setTimeout(r, 10));
+  };
+  const runtime = createExtensionRuntime({ chromeApi: mock.api });
+  await runtime.init();
+  const { tabs } = await runtime.dispatchCommand('tabs_context', { createIfEmpty: true });
+  const tabId = tabs[0].tabId;
+
+  // 1. Concurrent sendCdp attaches only once
+  await Promise.all([
+    runtime.cdpInput.sendCdp(tabId, 'Input.insertText', { text: 'a' }),
+    runtime.cdpInput.sendCdp(tabId, 'Input.insertText', { text: 'b' }),
+  ]);
+  assert.equal(attachCalls, 1);
+
+  // 2. Own stale "Already attached to this target" recovers cleanly
+  await runtime.cdpInput.detach(tabId);
+  mock.api.debugger.attach = async () => {
+    throw new Error('Already attached to this target.');
+  };
+  await runtime.cdpInput.sendCdp(tabId, 'Input.insertText', { text: 'c' });
+
+  // 3. javascript_tool fallback handles trailing semicolons, nested return, and multi-statement blocks
+  assert.deepEqual(await runtime.dispatchCommand('javascript_tool', { tabId, text: '1 + 2;' }), { value: 3 });
+  assert.deepEqual(
+    await runtime.dispatchCommand('javascript_tool', { tabId, text: '[1, 2].map((n) => { return n * 2; })' }),
+    { value: [2, 4] },
+  );
+  assert.deepEqual(
+    await runtime.dispatchCommand('javascript_tool', { tabId, text: 'const a = 3; return a + 4;' }),
+    { value: 7 },
+  );
+
+  // 4. CDP Runtime.evaluate path (bypasses strict CSP) retries top-level return inside async IIFE
+  mock.api.debugger.sendCommand = async (_target, method, params) => {
+    if (method === 'Runtime.evaluate') {
+      if (params.expression === 'const x = 9; return x;') {
+        return { exceptionDetails: { text: 'Uncaught', exception: { description: 'SyntaxError: Illegal return statement' } } };
+      }
+      if (params.expression.includes('const x = 9; return x;')) {
+        return { result: { type: 'number', value: 9 } };
+      }
+    }
+    return {};
+  };
+  assert.deepEqual(
+    await runtime.dispatchCommand('javascript_tool', { tabId, text: 'const x = 9; return x;' }),
+    { value: 9 },
+  );
+
+  // 5. left_click_drag missing coordinates throws instead of silently succeeding via fallback
+  await assert.rejects(
+    runtime.dispatchCommand('computer', { tabId, action: 'left_click_drag', coordinate: [10, 10] }),
+    /start_coordinate/,
+  );
+
+  // 6. allow_domain on domainless tab (about:blank) approves instead of denying,
+  //    and denied uploads free their staged chunks
+  await runtime.permissions.setMode('ask');
+  const navP = runtime.dispatchCommand('computer', { tabId, action: 'left_click', coordinate: [10, 10] });
+  await new Promise((r) => setTimeout(r, 5));
+  const [pending] = runtime.permissions.listPending();
+  assert.equal(pending.domain, 'current-tab');
+  await runtime.permissions.resolveApproval(pending.id, 'allow_domain');
+  await navP;
+
+  for (let i = 0; i < 5; i++) {
+    const uploadId = `up_denied_${i}`;
+    await runtime.dispatchCommand('upload_chunk', { uploadId, index: 0, total: 1, data: 'QUJD' });
+    const upP = runtime.dispatchCommand('upload_image', { tabId, uploadId, ref: 'ref_1', fileName: 'a.txt', mimeType: 'text/plain' });
+    await new Promise((r) => setTimeout(r, 5));
+    const [p] = runtime.permissions.listPending();
+    await runtime.permissions.resolveApproval(p.id, 'deny');
+    await assert.rejects(upP, /denied/);
+  }
+  await runtime.cdpInput.detachAll();
 });
 
 test('Side panel state broadcasts are throttled but never drop the latest state', async () => {

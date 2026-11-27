@@ -59,7 +59,9 @@ function render(state, context) {
           : t('statusDisconnected');
   els.connBadge.className = `badge ${connected ? 'badge-ok' : 'badge-off'}`;
 
-  els.wsPort.value = state.wsPort || 47321;
+  if (document.activeElement !== els.wsPort) {
+    els.wsPort.value = state.wsPort || 47321;
+  }
   els.stopBtn.textContent = state.stoppedByUser ? t('btnResume') : t('btnStop');
   els.stopBtn.className = `btn ${state.stoppedByUser ? 'btn-primary' : 'btn-danger'}`;
   els.stopBtn.title = state.stoppedByUser
@@ -89,11 +91,12 @@ function render(state, context) {
     const actions = document.createElement('div');
     actions.className = 'approval-actions';
 
-    for (const [label, decision, cls] of [
-      [t('btnApprove'), 'approve', 'btn-primary'],
-      [t('btnAllowSite'), 'allow_domain', 'btn'],
-      [t('btnDeny'), 'deny', 'btn-danger'],
-    ]) {
+    const buttons = [[t('btnApprove'), 'approve', 'btn-primary']];
+    if (item.domain && item.domain !== 'current-tab') {
+      buttons.push([t('btnAllowSite'), 'allow_domain', 'btn']);
+    }
+    buttons.push([t('btnDeny'), 'deny', 'btn-danger']);
+    for (const [label, decision, cls] of buttons) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = `btn ${cls}`;

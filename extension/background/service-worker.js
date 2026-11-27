@@ -320,6 +320,10 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       }
     }
 
+    if (action === 'left_click_drag' && (!Array.isArray(start_coordinate) || !Array.isArray(coordinate))) {
+      throw new Error('start_coordinate and coordinate are required for left_click_drag');
+    }
+
     const modMask = parseModifierMask(modifiers);
 
     try {
@@ -330,9 +334,6 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       if (action === 'triple_click') return await cdpInput.mouseClick(tabId, { x, y, button: 'left', clickCount: 3, modifiers: modMask });
       if (action === 'hover') return await cdpInput.mouseHover(tabId, { x, y, modifiers: modMask });
       if (action === 'left_click_drag') {
-        if (!Array.isArray(start_coordinate) || !Array.isArray(coordinate)) {
-          throw new Error('start_coordinate and coordinate are required for left_click_drag');
-        }
         return await cdpInput.mouseDrag(tabId, {
           startX: start_coordinate[0],
           startY: start_coordinate[1],
@@ -435,21 +436,49 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
             await maybeRecordGifFrame(params.tabId);
           }
           break;
-        case 'javascript_tool':
-          result = await execInContent(
-            params.tabId,
-            async (code) => {
-              // eslint-disable-next-line no-new-func
-              const fn = new Function(`return (async () => { ${code.includes('return ') ? code : 'return (' + code + ')'} })();`);
-              const val = await fn();
-              return { value: val ?? null };
-            },
-            [params.text],
-            'MAIN',
-            { timeoutMs: JAVASCRIPT_TOOL_TIMEOUT_MS },
-          );
+        case 'javascript_tool': {
+          // Prefer CDP Runtime.evaluate so pages with strict CSP (no unsafe-eval) still work
+          // and dialogs opened by the script are reported instead of hanging.
+          let evaluated = null;
+          try {
+            evaluated = await cdpInput.evaluate(params.tabId, params.text);
+          } catch (err) {
+            if (err instanceof DialogOpenedError) {
+              result = {
+                dialogOpened: err.dialog,
+                note: 'The script opened a JavaScript dialog. Call handle_dialog to accept or dismiss it.',
+              };
+              break;
+            }
+            // Fall back to MAIN-world Function only if debugger attachment itself failed;
+            // script runtime errors from Runtime.evaluate are real errors to surface.
+            if (!/debugger|attached|target/i.test(String(err?.message || ''))) throw err;
+          }
+          result =
+            evaluated ??
+            (await execInContent(
+              params.tabId,
+              async (code) => {
+                const raw = String(code ?? '');
+                const noSemi = raw.trim().replace(/;+\s*$/, '');
+                let fn;
+                try {
+                  // eslint-disable-next-line no-new-func
+                  fn = new Function(`return (async () => (\n${noSemi}\n))();`);
+                } catch {
+                  // eslint-disable-next-line no-new-func
+                  fn = new Function(`return (async () => {\n${raw}\n})();`);
+                }
+                const val = await fn();
+                return { value: val ?? null };
+              },
+              [params.text],
+              'MAIN',
+              { timeoutMs: JAVASCRIPT_TOOL_TIMEOUT_MS },
+            ));
           await maybeRecordGifFrame(params.tabId);
           break;
+        }
         case 'read_console_messages':
           result = await readMonitored('console', params);
           break;
@@ -506,6 +535,9 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       logActivity({ method, tabId: params.tabId ?? null, status: 'ok', durationMs: Date.now() - started });
       return result;
     } catch (err) {
+      if (method === 'upload_image' && params?.uploadId) {
+        uploads.delete(params.uploadId);
+      }
       logActivity({
         method,
         tabId: params.tabId ?? null,
@@ -518,10 +550,14 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
   }
 
   function sendBridgePayload(payload) {
-    if (nativePort) {
-      nativePort.postMessage(payload);
-    } else if (wsSocket && wsSocket.readyState === 1 && wsAuthenticated) {
-      wsSocket.send(JSON.stringify(payload));
+    try {
+      if (nativePort) {
+        nativePort.postMessage(payload);
+      } else if (wsSocket && wsSocket.readyState === 1 && wsAuthenticated) {
+        wsSocket.send(JSON.stringify(payload));
+      }
+    } catch {
+      // Transport closed right before disconnect event fired
     }
   }
 

@@ -183,7 +183,8 @@ export class CdpMonitor {
     const filtered = all.filter(
       (m) => (!onlyErrors || ERROR_LEVELS.has(m.level)) && (!regex || regex.test(m.text)),
     );
-    const messages = filtered.slice(-limit);
+    const n = Number(limit);
+    const messages = Number.isFinite(n) && n <= 0 ? [] : filtered.slice(-(Number.isFinite(n) ? n : 100));
     if (clear && state) state.console.length = 0;
     return { since: state?.since ?? null, messages };
   }
@@ -191,10 +192,10 @@ export class CdpMonitor {
   readNetwork(tabId, { urlPattern, limit = 100, clear = false } = {}) {
     const state = this._tabs.get(tabId);
     const regex = safeRegex(urlPattern);
-    const requests = (state?.network ?? [])
-      .filter((r) => !regex || regex.test(r.url))
-      .slice(-limit)
-      .map(({ _start, ...rest }) => rest);
+    const filtered = (state?.network ?? []).filter((r) => !regex || regex.test(r.url));
+    const n = Number(limit);
+    const sliced = Number.isFinite(n) && n <= 0 ? [] : filtered.slice(-(Number.isFinite(n) ? n : 100));
+    const requests = sliced.map(({ _start, ...rest }) => rest);
     if (clear && state) {
       state.network.length = 0;
       state.requests.clear();

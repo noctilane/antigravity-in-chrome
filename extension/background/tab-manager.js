@@ -130,7 +130,8 @@ export class TabGroupManager {
       throw err;
     }
     await loaded;
-    const updated = await this.chrome.tabs.get(tabId);
+    const updated = await this.chrome.tabs.get(tabId).catch(() => null);
+    if (!updated) throw new Error(`Tab ${tabId} was closed during navigation`);
     return {
       tabId: updated.id,
       title: updated.title || '',
@@ -155,14 +156,19 @@ export class TabGroupManager {
    */
   watchNavigation(tabId, timeoutMs = 20_000, { idleMs = 1500 } = {}) {
     const onUpdated = this.chrome.tabs.onUpdated;
+    const onRemoved = this.chrome.tabs.onRemoved;
     if (!onUpdated) return Object.assign(Promise.resolve(), { cancel() {} });
     let cancel;
     const promise = new Promise((resolve) => {
       let started = false;
+      let settled = false;
       const done = () => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
         clearTimeout(idleTimer);
         onUpdated.removeListener(listener);
+        onRemoved?.removeListener?.(removedListener);
         resolve();
       };
       const listener = (updatedId, info) => {
@@ -170,17 +176,22 @@ export class TabGroupManager {
         if (info.status === 'loading' || info.url !== undefined) started = true;
         if (started && info.status === 'complete') done();
       };
+      const removedListener = (removedId) => {
+        if (removedId === tabId) done();
+      };
       const timer = setTimeout(done, timeoutMs);
       // Same-document/no-op navigations may never send "complete": settle once the tab is
       // complete with nothing pending (pendingUrl means a navigation has not committed yet).
       const idleCheck = async () => {
         const tab = await this.chrome.tabs.get(tabId).catch(() => null);
+        if (settled) return;
         if (!tab || (tab.status === 'complete' && !tab.pendingUrl)) done();
         else if (!started) idleTimer = setTimeout(idleCheck, idleMs);
       };
       let idleTimer = setTimeout(idleCheck, idleMs);
       cancel = done;
       onUpdated.addListener(listener);
+      onRemoved?.addListener?.(removedListener);
     });
     promise.cancel = () => cancel?.();
     return promise;

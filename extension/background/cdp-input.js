@@ -116,6 +116,7 @@ export class CdpInputController {
           : null;
     this.idleDetachMs = idleDetachMs;
     this._attachedTabs = new Map();
+    this._attaching = new Map(); // tabId -> in-flight attach promise
     this._pinnedTabs = new Set(); // kept attached (no idle detach) while CDP monitoring is on
     this._dialogs = new Map(); // tabId -> open JavaScript dialog
     this._dialogWaiters = new Map(); // tabId -> Set<(dialog) => void>
@@ -152,9 +153,24 @@ export class CdpInputController {
   async _ensureAttached(tabId) {
     if (!this.chrome.debugger) throw new Error('chrome.debugger API unavailable');
     if (!this._attachedTabs.has(tabId)) {
-      await this.chrome.debugger.attach({ tabId }, '1.3');
-      // Page domain delivers javascriptDialogOpening/Closed for dialog tracking.
-      await this.chrome.debugger.sendCommand({ tabId }, 'Page.enable', {}).catch(() => {});
+      let inFlight = this._attaching.get(tabId);
+      if (!inFlight) {
+        inFlight = (async () => {
+          try {
+            await this.chrome.debugger.attach({ tabId }, '1.3');
+          } catch (err) {
+            // Only treat our own stale attachment as already-attached; another debugger
+            // (DevTools or another extension) must still fail loudly.
+            const msg = String(err?.message || '');
+            if (!/already attached to this target/i.test(msg)) throw err;
+          }
+          this._attachedTabs.set(tabId, null);
+          // Page domain delivers javascriptDialogOpening/Closed for dialog tracking.
+          await this.chrome.debugger.sendCommand({ tabId }, 'Page.enable', {}).catch(() => {});
+        })().finally(() => this._attaching.delete(tabId));
+        this._attaching.set(tabId, inFlight);
+      }
+      await inFlight;
     }
     const prevTimer = this._attachedTabs.get(tabId);
     if (prevTimer) clearTimeout(prevTimer);
@@ -211,13 +227,13 @@ export class CdpInputController {
 
   async sendCdp(tabId, method, params = {}) {
     await this._ensureAttached(tabId);
-    if (!method.startsWith('Input.')) {
+    if (!method.startsWith('Input.') && method !== 'Runtime.evaluate') {
       return this.chrome.debugger.sendCommand({ tabId }, method, params);
     }
     const open = this._dialogs.get(tabId);
     if (open) throw new DialogOpenedError(open);
-    // Input events that trigger alert()/confirm() do not return until the dialog closes,
-    // so race them against the dialog-opening event instead of hanging.
+    // Input / evaluate calls that trigger alert()/confirm() do not return until the dialog
+    // closes, so race them against the dialog-opening event instead of hanging.
     let cleanup;
     const dialogOpened = new Promise((_, reject) => {
       const notify = (dialog) => reject(new DialogOpenedError(dialog));
@@ -231,6 +247,39 @@ export class CdpInputController {
     } finally {
       cleanup();
     }
+  }
+
+  /**
+   * Evaluates JS in the page via CDP Runtime.evaluate (bypasses page CSP `unsafe-eval`
+   * restrictions and supports top-level await/return). Returns `null` if the debugger
+   * implementation did not return a CDP evaluation payload (e.g. test mocks).
+   */
+  async evaluate(tabId, code) {
+    const run = (expression) =>
+      this.sendCdp(tabId, 'Runtime.evaluate', {
+        expression,
+        awaitPromise: true,
+        returnByValue: true,
+        userGesture: true,
+        replMode: true,
+      });
+
+    let res = await run(String(code));
+    if (!res || (!('result' in res) && !res.exceptionDetails)) return null;
+
+    if (res.exceptionDetails && /Illegal return statement/i.test(res.exceptionDetails.exception?.description || res.exceptionDetails.text || '')) {
+      res = await run(`(async () => {\n${code}\n})()`);
+    }
+
+    if (res.exceptionDetails) {
+      const msg = res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'Evaluation failed';
+      throw new Error(msg);
+    }
+    const remote = res.result;
+    if (!remote) return { value: null };
+    if ('value' in remote) return { value: remote.value ?? null };
+    if (remote.unserializableValue !== undefined) return { value: remote.unserializableValue };
+    return { value: remote.description ?? null };
   }
 
   /** Attaches if needed (Page.enable may re-announce an already open dialog) and reports it. */
