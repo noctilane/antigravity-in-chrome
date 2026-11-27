@@ -179,8 +179,6 @@ els.stopBtn.addEventListener('click', async () => {
   await sendBg({ type: stoppedByUser ? 'agy:resume' : 'agy:user-stop' });
   await refresh();
 });
-  await refresh();
-});
 
 for (const btn of els.modeBtns) {
   btn.addEventListener('click', async () => {
