@@ -14,9 +14,9 @@ All tools are exposed by the `antigravity_in_chrome` MCP server.
 | `form_input` | No | `tabId`, `ref`, `value` | Set input/textarea/select/checkbox/contenteditable values with React/Vue events. |
 | `computer` | Varies | `tabId`, `action`, `ref?`, `coordinate?`, `text?`, `region?` | Clicks, drag, hover, `type`, `key`, `scroll`, `wait`, `screenshot`, `zoom`. |
 | `javascript_tool` | No | `tabId`, `text` | Run async/sync JavaScript in the page's `MAIN` world. |
-| `read_console_messages` | Yes | `tabId`, `pattern?`, `onlyErrors?`, `limit?`, `clear?` | Read buffered console logs, uncaught errors, and unhandled rejections. |
-| `read_network_requests` | Yes | `tabId`, `urlPattern?`, `limit?`, `clear?` | Inspect captured `fetch` and `XMLHttpRequest` calls with status and timing. |
+| `read_console_messages` | Yes | `tabId`, `pattern?`, `onlyErrors?`, `limit?`, `clear?` | Read console logs, uncaught errors, and unhandled rejections. Captured via the debugger on first use (`captureChannel: "cdp"`, `channelTamperProof: true`; earlier console history is replayed). Message text is always website-authored data. |
+| `read_network_requests` | Yes | `tabId`, `urlPattern?`, `limit?`, `clear?` | Inspect all network requests (document, script, fetch, XHR, ...) with status and timing, captured via the debugger. Requests sent before monitoring started appear under `pageReportedBeforeMonitoring` (`captureChannel: "page-hook"`, `channelTamperProof: false`). |
 | `resize_window` | No | `tabId`, `width`, `height` | Resize the browser window for responsive layout checks. |
-| `upload_image` | No | `tabId`, `filePath`, `ref?`, `coordinate?` | Upload a local file into `<input type="file">` or a drag-and-drop zone. |
+| `upload_image` | No | `tabId`, `filePath`, `ref?`, `coordinate?` | Upload a local file into `<input type="file">` or a drag-and-drop zone. `filePath` must be inside the project (workspace) directory. |
 | `gif_creator` | Export=No | `tabId`, `action`, `outputPath?`, `maxWidth?`, `delayMs?` | Record interaction frames and export a standalone animated GIF89a file. |
 | `shortcuts_list` | Yes | `name?` | Retrieve user-saved workflow shortcuts from the Chrome Side Panel. |

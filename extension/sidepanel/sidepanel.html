@@ -63,6 +63,12 @@
           <input id="ws-port" type="number" min="1024" max="65535" value="47321" />
           <button id="save-port-btn" class="btn btn-secondary" type="button">Apply</button>
         </div>
+        <div class="port-row">
+          <label for="pairing-key">Bridge Pairing</label>
+          <input id="pairing-key" type="password" autocomplete="off" spellcheck="false" placeholder="npm run pairing-key" />
+          <button id="save-pairing-btn" class="btn btn-secondary" type="button">Pair</button>
+        </div>
+        <p id="pairing-status" class="hint"></p>
         <ul id="activity-list" class="item-list mono"></ul>
       </section>
     </main>

@@ -33,9 +33,11 @@ export class CdpInputController {
     this.chrome = chromeApi;
     this.idleDetachMs = idleDetachMs;
     this._attachedTabs = new Map();
+    this._pinnedTabs = new Set(); // kept attached (no idle detach) while CDP monitoring is on
 
     this.chrome.debugger?.onDetach?.addListener?.((source) => {
       if (source?.tabId) {
+        this._pinnedTabs.delete(source.tabId);
         const timer = this._attachedTabs.get(source.tabId);
         if (timer) clearTimeout(timer);
         this._attachedTabs.delete(source.tabId);
@@ -50,14 +52,36 @@ export class CdpInputController {
     }
     const prevTimer = this._attachedTabs.get(tabId);
     if (prevTimer) clearTimeout(prevTimer);
-    const timer = setTimeout(() => {
-      void this.detach(tabId);
-    }, this.idleDetachMs);
-    timer.unref?.();
+    let timer = null;
+    if (!this._pinnedTabs.has(tabId)) {
+      timer = setTimeout(() => {
+        void this.detach(tabId);
+      }, this.idleDetachMs);
+      timer.unref?.();
+    }
     this._attachedTabs.set(tabId, timer);
   }
 
+  pin(tabId) {
+    this._pinnedTabs.add(tabId);
+    const timer = this._attachedTabs.get(tabId);
+    if (timer) {
+      clearTimeout(timer);
+      this._attachedTabs.set(tabId, null);
+    }
+  }
+
+  unpin(tabId) {
+    if (!this._pinnedTabs.delete(tabId)) return;
+    if (this._attachedTabs.has(tabId)) {
+      const timer = setTimeout(() => void this.detach(tabId), this.idleDetachMs);
+      timer.unref?.();
+      this._attachedTabs.set(tabId, timer);
+    }
+  }
+
   async detach(tabId) {
+    this._pinnedTabs.delete(tabId);
     const timer = this._attachedTabs.get(tabId);
     if (timer) clearTimeout(timer);
     this._attachedTabs.delete(tabId);

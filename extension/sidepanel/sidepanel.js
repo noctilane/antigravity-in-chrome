@@ -21,6 +21,9 @@ const els = {
   savePortBtn: document.getElementById('save-port-btn'),
   reconnectBtn: document.getElementById('reconnect-btn'),
   activityList: document.getElementById('activity-list'),
+  pairingKey: document.getElementById('pairing-key'),
+  savePairingBtn: document.getElementById('save-pairing-btn'),
+  pairingStatus: document.getElementById('pairing-status'),
 };
 
 let currentShortcuts = [];
@@ -40,10 +43,15 @@ function render(state, context) {
       ? 'Connected · Native'
       : state.connectionStatus === 'connected-ws'
         ? 'Connected · WS'
-        : 'Disconnected';
+        : state.connectionStatus === 'authenticating-ws'
+          ? 'Pairing…'
+          : 'Disconnected';
   els.connBadge.className = `badge ${connected ? 'badge-ok' : 'badge-off'}`;
 
   els.wsPort.value = state.wsPort || 47321;
+  els.pairingStatus.textContent = state.pairingConfigured
+    ? 'WebSocket fallback paired. Only a local bridge holding this key can send commands.'
+    : 'WebSocket fallback disabled until paired (Native Messaging works without pairing).';
 
   for (const btn of els.modeBtns) {
     btn.classList.toggle('active', btn.dataset.mode === state.permissionMode);
@@ -186,6 +194,13 @@ els.shortcutForm.addEventListener('submit', async (evt) => {
 els.savePortBtn.addEventListener('click', async () => {
   await sendBg({ type: 'agy:set-port', wsPort: Number(els.wsPort.value) });
   await refresh();
+});
+
+els.savePairingBtn.addEventListener('click', async () => {
+  const res = await sendBg({ type: 'agy:set-pairing-key', pairingKey: els.pairingKey.value });
+  els.pairingKey.value = '';
+  if (!res.ok) els.pairingStatus.textContent = res.error || 'Failed to save pairing key';
+  else await refresh();
 });
 
 els.reconnectBtn.addEventListener('click', async () => {

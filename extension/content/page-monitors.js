@@ -143,6 +143,10 @@
     };
   }
 
-  globalScope.__agyInstallMonitors = installMonitors;
-  globalScope.__agyMonitors = installMonitors(globalScope);
+  // Non-writable so the page cannot swap in a fake reader. The buffers remain reachable from
+  // page code, so results are labelled untrusted; CDP capture is the trusted source.
+  const lock = (name, value) =>
+    Object.defineProperty(globalScope, name, { value, writable: false, configurable: false, enumerable: false });
+  lock('__agyInstallMonitors', installMonitors);
+  lock('__agyMonitors', installMonitors(globalScope));
 })(typeof globalThis !== 'undefined' ? globalThis : window);

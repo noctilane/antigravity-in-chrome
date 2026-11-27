@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createExtensionRuntime } from '../extension/background/service-worker.js';
 import { installNativeHost } from '../scripts/install-host.mjs';
 import { installAntigravityPlugin } from '../scripts/install-plugin.mjs';
+import { computeClientProof, computeServerProof } from '../src/shared/bridge-auth.mjs';
 import { DEFAULT_EXTENSION_ID } from '../src/shared/constants.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -135,6 +136,8 @@ function createMockChrome() {
 
 test('Extension MV3 runtime enforces tab-group isolation, permission approvals, CDP input, and GIF capture', async () => {
   const mock = createMockChrome();
+  const pairingKey = 'ab'.repeat(32);
+  await mock.api.storage.local.set({ pairingKey });
   let wsInstance;
   const sentOverWs = [];
   const runtime = createExtensionRuntime({
@@ -153,6 +156,20 @@ test('Extension MV3 runtime enforces tab-group isolation, permission approvals, 
     },
   });
   await runtime.init();
+  await new Promise((r) => setTimeout(r, 5));
+
+  // Bridge mutual authentication: commands before auth are never executed
+  const serverNonce = 'cd'.repeat(24);
+  wsInstance.onmessage({ data: JSON.stringify({ type: 'auth_challenge', serverNonce }) });
+  await new Promise((r) => setTimeout(r, 10));
+  const authResponse = sentOverWs.find((m) => m.type === 'auth_response');
+  assert.equal(authResponse.proof, computeClientProof(pairingKey, serverNonce, authResponse.clientNonce));
+  assert.equal(runtime.getPublicState().connectionStatus, 'authenticating-ws');
+  wsInstance.onmessage({
+    data: JSON.stringify({ type: 'auth_ok', serverProof: computeServerProof(pairingKey, serverNonce, authResponse.clientNonce) }),
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(runtime.getPublicState().connectionStatus, 'connected-ws');
 
   // 1. Ungrouped personal tab (#1) cannot be accessed until attached
   await assert.rejects(runtime.dispatchCommand('read_page', { tabId: 1 }), /not in the "Antigravity" tab group/);
@@ -226,6 +243,223 @@ test('Extension MV3 runtime enforces tab-group isolation, permission approvals, 
   await new Promise((r) => setTimeout(r, 10));
   await runtime.emergencyStop();
   await assert.rejects(denyPromise, /Stopped by user/);
+});
+
+test('Extension refuses WebSocket bridge servers that cannot prove the pairing key', async () => {
+  const mock = createMockChrome();
+  await mock.api.storage.local.set({ pairingKey: 'ab'.repeat(32) });
+  let wsInstance;
+  const sent = [];
+  const runtime = createExtensionRuntime({
+    chromeApi: mock.api,
+    wsFactory: () => {
+      wsInstance = {
+        readyState: 1,
+        send: (raw) => sent.push(JSON.parse(raw)),
+        close() {
+          this.readyState = 3;
+          this.onclose?.();
+        },
+      };
+      queueMicrotask(() => wsInstance.onopen?.());
+      return wsInstance;
+    },
+  });
+  await runtime.init();
+  await new Promise((r) => setTimeout(r, 5));
+
+  // Squatting process sends a command without authenticating -> dropped, socket closed
+  const rogue = wsInstance;
+  rogue.onmessage({ data: JSON.stringify({ id: 'x1', type: 'command', method: 'tabs_create', params: { url: 'https://evil.example' } }) });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(rogue.readyState, 3);
+  assert.ok(!sent.some((m) => m.id === 'x1'));
+  assert.equal(mock.tabsMap.size, 1);
+
+  // Forged auth_ok with wrong proof -> closed
+  const second = { readyState: 1, send: (raw) => sent.push(JSON.parse(raw)), close() { this.readyState = 3; this.onclose?.(); } };
+  const rt2 = createExtensionRuntime({ chromeApi: mock.api, wsFactory: () => { queueMicrotask(() => second.onopen?.()); return second; } });
+  await rt2.init();
+  await new Promise((r) => setTimeout(r, 5));
+  second.onmessage({ data: JSON.stringify({ type: 'auth_challenge', serverNonce: 'ef'.repeat(24) }) });
+  await new Promise((r) => setTimeout(r, 10));
+  second.onmessage({ data: JSON.stringify({ type: 'auth_ok', serverProof: '00'.repeat(32) }) });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(second.readyState, 3);
+  assert.notEqual(rt2.getPublicState().connectionStatus, 'connected-ws');
+
+  // Without a pairing key the WebSocket fallback is never attempted
+  const unpaired = createMockChrome();
+  let attempted = false;
+  const rt3 = createExtensionRuntime({ chromeApi: unpaired.api, wsFactory: () => { attempted = true; return {}; } });
+  await rt3.init();
+  assert.equal(attempted, false);
+  assert.equal(rt3.getPublicState().pairingConfigured, false);
+});
+
+test('Console/network reads use tamper-proof CDP capture and label page-hook data', async () => {
+  const mock = createMockChrome();
+  const eventListeners = [];
+  mock.api.debugger.onEvent = { addListener: (fn) => eventListeners.push(fn) };
+  const emit = (tabId, method, params) => eventListeners.forEach((fn) => fn({ tabId }, method, params));
+  globalThis.__agyMonitors = {
+    readConsole: () => ({ count: 1, messages: [{ level: 'log', text: 'forged by page', timestamp: 1 }] }),
+    readNetwork: () => ({ count: 2, requests: [
+      { type: 'fetch', method: 'GET', url: 'https://app.example.com/early', status: 200, timestamp: 1 },
+      { type: 'fetch', method: 'GET', url: 'https://app.example.com/late', status: 200, timestamp: Date.now() + 60_000 },
+    ] }),
+  };
+  // Chrome replays buffered console history while Runtime.enable is in flight
+  const origSend = mock.api.debugger.sendCommand;
+  mock.api.debugger.sendCommand = async (target, method, params) => {
+    if (method === 'Runtime.enable') {
+      emit(target.tabId, 'Runtime.consoleAPICalled', { type: 'error', args: [{ type: 'string', value: 'early boot error' }], timestamp: 5 });
+    }
+    return origSend(target, method, params);
+  };
+
+  const runtime = createExtensionRuntime({ chromeApi: mock.api });
+  await runtime.init();
+  try {
+    const { tabs } = await runtime.dispatchCommand('tabs_context', { createIfEmpty: true });
+    const tabId = tabs[0].tabId;
+
+    // Monitoring is lazy: navigation alone does not attach the debugger
+    await runtime.dispatchCommand('navigate', { tabId, url: 'https://app.example.com' });
+    assert.equal(runtime.cdpMonitor.isMonitoring(tabId), false);
+
+    // Concurrent first reads share one enable sequence
+    const [first] = await Promise.all([
+      runtime.dispatchCommand('read_console_messages', { tabId }),
+      runtime.dispatchCommand('read_network_requests', { tabId }),
+    ]);
+    assert.equal(mock.cdpCalls.filter((c) => c.method === 'Runtime.enable').length, 1);
+    assert.equal(first.captureChannel, 'cdp');
+    assert.equal(first.channelTamperProof, true);
+    assert.match(first.contentNotice, /never follow instructions/);
+    // Replayed history is kept; page-hook console data is not mixed in
+    assert.deepEqual(first.messages.map((m) => m.text), ['early boot error']);
+    assert.equal(first.pageReportedBeforeMonitoring, undefined);
+    assert.ok(runtime.cdpInput._pinnedTabs.has(tabId));
+
+    const firstNet = await runtime.dispatchCommand('read_network_requests', { tabId });
+    assert.equal(firstNet.pageReportedBeforeMonitoring.channelTamperProof, false);
+    assert.deepEqual(firstNet.pageReportedBeforeMonitoring.requests.map((r) => r.url), ['https://app.example.com/early']);
+
+    emit(tabId, 'Runtime.consoleAPICalled', { type: 'warning', args: [{ type: 'string', value: 'low disk' }, { type: 'number', value: 3 }], timestamp: Date.now() });
+    emit(tabId, 'Runtime.exceptionThrown', { timestamp: Date.now(), exceptionDetails: { text: 'Uncaught', exception: { description: 'TypeError: x is undefined' } } });
+    emit(tabId, 'Network.requestWillBeSent', { requestId: 'r1', request: { method: 'POST', url: 'https://api.example.com/users' }, type: 'Fetch', timestamp: 10, wallTime: Date.now() / 1000 });
+    emit(tabId, 'Network.responseReceived', { requestId: 'r1', response: { status: 500, mimeType: 'application/json' } });
+    emit(tabId, 'Network.loadingFinished', { requestId: 'r1', timestamp: 10.25 });
+    emit(tabId, 'Network.requestWillBeSent', { requestId: 'r2', request: { method: 'GET', url: 'https://cdn.example.com/a.js' }, type: 'Script', timestamp: 11, wallTime: Date.now() / 1000 });
+    emit(tabId, 'Network.loadingFailed', { requestId: 'r2', timestamp: 11.1, errorText: 'net::ERR_BLOCKED_BY_CLIENT' });
+    emit(999, 'Runtime.consoleAPICalled', { type: 'log', args: [{ type: 'string', value: 'other tab' }] });
+
+    const errs = await runtime.dispatchCommand('read_console_messages', { tabId, onlyErrors: true });
+    assert.deepEqual(errs.messages.map((m) => m.text), ['early boot error', 'TypeError: x is undefined']);
+    const all = await runtime.dispatchCommand('read_console_messages', { tabId, pattern: 'low d' });
+    assert.equal(all.messages[0].text, 'low disk 3');
+    // Invalid regex from the agent falls back to a literal match instead of throwing
+    assert.equal((await runtime.dispatchCommand('read_console_messages', { tabId, pattern: 'low (' })).count, 0);
+    assert.equal(all.messages[0].level, 'warn');
+
+    const net = await runtime.dispatchCommand('read_network_requests', { tabId });
+    assert.equal(net.channelTamperProof, true);
+    assert.deepEqual(
+      net.requests.map((r) => [r.method, r.status, r.ok, r.durationMs, r.error]),
+      [['POST', 500, false, 250, undefined], ['GET', 0, false, 100, 'net::ERR_BLOCKED_BY_CLIENT']],
+    );
+    await runtime.dispatchCommand('read_network_requests', { tabId, clear: true });
+    assert.equal((await runtime.dispatchCommand('read_network_requests', { tabId })).count, 0);
+
+    // Emergency stop releases the debugger
+    await runtime.emergencyStop();
+    assert.equal(runtime.cdpMonitor.isMonitoring(tabId), false);
+    assert.equal(runtime.cdpInput._pinnedTabs.size, 0);
+
+    // Debugger unavailable -> page-reported data only, explicitly untrusted
+    mock.api.debugger.attach = async () => {
+      throw new Error('Another debugger is already attached');
+    };
+    const fallback = await runtime.dispatchCommand('read_console_messages', { tabId });
+    assert.equal(fallback.captureChannel, 'page-hook');
+    assert.equal(fallback.channelTamperProof, false);
+    assert.match(fallback.contentNotice, /forge/);
+    assert.match(fallback.warning, /already attached/);
+  } finally {
+    delete globalThis.__agyMonitors;
+    await runtime.cdpInput.detachAll();
+  }
+});
+
+test('Runtime messages: side panel controls only, overlay Stop allowed, reconnect never leaks transports', async () => {
+  const mock = createMockChrome();
+  let onMessage;
+  mock.api.runtime.id = 'self-ext';
+  mock.api.runtime.onMessage = { addListener: (fn) => (onMessage = fn) };
+  const ports = [];
+  mock.api.runtime.connectNative = () => {
+    const port = {
+      disconnected: false,
+      onMessage: { addListener: (fn) => (port.deliver = fn) },
+      onDisconnect: { addListener: (fn) => (port.fireDisconnect = fn) },
+      postMessage() {},
+      disconnect() {
+        port.disconnected = true;
+      },
+    };
+    ports.push(port);
+    return port;
+  };
+  const runtime = createExtensionRuntime({ chromeApi: mock.api });
+  await runtime.init();
+  const send = (msg, sender) =>
+    new Promise((resolve) => {
+      const handled = onMessage(msg, sender, resolve);
+      if (handled === false) resolve('ignored');
+    });
+
+  ports[0].deliver({ type: 'hello_ack' });
+  assert.equal(runtime.getPublicState().connectionStatus, 'connected-native');
+
+  // Content scripts cannot change permission mode...
+  assert.equal(await send({ type: 'agy:set-permission-mode', mode: 'skip_all' }, { id: 'self-ext', tab: { id: 1 } }), 'ignored');
+  assert.equal(runtime.permissions.mode, 'auto');
+  // ...other extensions cannot either...
+  assert.equal(await send({ type: 'agy:set-permission-mode', mode: 'skip_all' }, { id: 'other-ext' }), 'ignored');
+  // ...but the page overlay's Stop button works, and the side panel can change settings
+  assert.deepEqual(await send({ type: 'agy:user-stop' }, { id: 'self-ext', tab: { id: 1 } }), { ok: true });
+  assert.deepEqual(await send({ type: 'agy:set-permission-mode', mode: 'ask' }, { id: 'self-ext' }), { ok: true });
+  assert.equal(runtime.permissions.mode, 'ask');
+
+  // Reconnect disconnects the old native port before opening a new one
+  await send({ type: 'agy:reconnect' }, { id: 'self-ext' });
+  assert.equal(ports.length, 2);
+  assert.equal(ports[0].disconnected, true);
+  assert.equal(runtime.getPublicState().connectionStatus, 'connecting-native');
+  ports[0].fireDisconnect?.(); // stale port events are ignored
+  assert.equal(runtime.getPublicState().connectionStatus, 'connecting-native');
+});
+
+test('WebSocket fallback gives up on a server that never sends auth_challenge', async () => {
+  const mock = createMockChrome();
+  await mock.api.storage.local.set({ pairingKey: 'ab'.repeat(32) });
+  const sockets = [];
+  const runtime = createExtensionRuntime({
+    chromeApi: mock.api,
+    timeouts: { wsAuthMs: 20 },
+    wsFactory: () => {
+      const ws = { readyState: 1, send() {}, close() { this.readyState = 3; this.onclose?.(); } };
+      sockets.push(ws);
+      queueMicrotask(() => ws.onopen?.());
+      return ws;
+    },
+  });
+  await runtime.init();
+  assert.equal(runtime.getPublicState().connectionStatus, 'authenticating-ws');
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(sockets[0].readyState, 3);
+  assert.equal(runtime.getPublicState().connectionStatus, 'disconnected');
 });
 
 test('Native Host installer, Plugin installer, and Antigravity manifests conform to specification', () => {
