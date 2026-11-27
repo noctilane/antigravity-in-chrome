@@ -16,6 +16,7 @@ const KEEPALIVE_ALARM = 'agy-bridge-keepalive';
 const CONNECT_TIMEOUT_MS = 10_000;
 const WS_AUTH_TIMEOUT_MS = 5_000;
 const CONTENT_SCRIPT_TIMEOUT_MS = 20_000;
+const BROADCAST_INTERVAL_MS = 150;
 const MAX_UPLOAD_CHARS = 70 * 1024 * 1024; // ~50 MB file as base64
 const UPLOAD_TTL_MS = 120_000;
 const MAX_GIF_SESSION_CHARS = 24 * 1024 * 1024; // export must fit the host's 32 MB frame limit
@@ -23,13 +24,12 @@ const JAVASCRIPT_TOOL_TIMEOUT_MS = 75_000; // stays under the hub's 90s request 
 
 const TIMED_OUT = Symbol('timed-out');
 const POINTER_ACTIONS = new Set(['left_click', 'right_click', 'middle_click', 'double_click', 'triple_click', 'hover']);
-// `computer` is excluded: raw CDP input (keys, coordinate clicks) works even where scripts cannot run.
-const DOM_AGENT_METHODS = new Set(['read_page', 'find', 'get_page_text', 'form_input', 'upload_image']);
 
 export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, imageScaler } = {}) {
   const connectTimeoutMs = timeouts.connectMs ?? CONNECT_TIMEOUT_MS;
   const wsAuthTimeoutMs = timeouts.wsAuthMs ?? WS_AUTH_TIMEOUT_MS;
   const contentScriptTimeoutMs = timeouts.contentScriptMs ?? CONTENT_SCRIPT_TIMEOUT_MS;
+  const broadcastIntervalMs = timeouts.broadcastMs ?? BROADCAST_INTERVAL_MS;
   const chrome = chromeApi;
   const storage = chrome.storage?.local;
   // Stop must survive MV3 service-worker restarts (session storage outlives the worker
@@ -77,11 +77,31 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
   // 'connecting-native' | 'connected-native' | 'authenticating-ws' | 'connected-ws' | 'disconnected'
   let connectionStatus = 'disconnected';
 
-  const broadcastState = () => {
+  const sendStateNow = () => {
     const pendingCount = permissions.listPending().length;
     chrome.action?.setBadgeText?.({ text: pendingCount > 0 ? String(pendingCount) : '' });
     chrome.action?.setBadgeBackgroundColor?.({ color: '#EF4444' });
     chrome.runtime?.sendMessage?.({ type: 'agy:state-updated', state: getPublicState() }).catch?.(() => {});
+  };
+  // Each update makes an open side panel re-query every tab. Throttle bursts of commands:
+  // the first update goes out immediately (approval prompts stay instant), the last one
+  // within BROADCAST_INTERVAL_MS is always delivered.
+  let lastBroadcastAt = 0;
+  let trailingTimer = null;
+  const broadcastState = () => {
+    const wait = lastBroadcastAt + broadcastIntervalMs - Date.now();
+    if (wait <= 0 && !trailingTimer) {
+      lastBroadcastAt = Date.now();
+      sendStateNow();
+      return;
+    }
+    if (!trailingTimer) {
+      trailingTimer = setTimeout(() => {
+        trailingTimer = null;
+        lastBroadcastAt = Date.now();
+        sendStateNow();
+      }, Math.max(0, wait));
+    }
   };
 
   const permissions = new PermissionController({ storage, onStateChange: broadcastState });
@@ -217,14 +237,21 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     }
   }
 
-  // Tabs opened before the extension was installed/reloaded have no content scripts yet.
-  async function ensureDomAgent(tabId) {
-    const present = await execInContent(tabId, () => Boolean(globalThis.__agyDomAgent));
-    if (present) return;
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      files: ['content/dom-agent.js', 'content/overlay.js'],
-    });
+  // One executeScript per DOM command: the presence check is folded into the call. Tabs
+  // opened before the extension was installed/reloaded get the content scripts injected
+  // on demand, then the call is retried once.
+  async function callAgent(tabId, fnName, params) {
+    const invoke = (name, p) => {
+      const agent = globalThis.__agyDomAgent;
+      return agent ? { value: agent[name](p) } : { missing: true };
+    };
+    let res = await execInContent(tabId, invoke, [fnName, params]);
+    if (res?.missing) {
+      await chrome.scripting.executeScript({ target: { tabId }, files: ['content/dom-agent.js', 'content/overlay.js'] });
+      res = await execInContent(tabId, invoke, [fnName, params]);
+      if (res?.missing) throw new Error(`Antigravity page agent could not be loaded in tab ${tabId}`);
+    }
+    return res?.value;
   }
 
   async function getCssViewport(tabId) {
@@ -277,12 +304,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     let x = coordinate?.[0];
     let y = coordinate?.[1];
     if (ref) {
-      await ensureDomAgent(tabId);
-      const located = await execInContent(
-        tabId,
-        (p) => globalThis.__agyDomAgent?.locatePoint(p),
-        [{ ref, coordinate }],
-      );
+      const located = await callAgent(tabId, 'locatePoint', { ref, coordinate });
       if (located) {
         x = located.x;
         y = located.y;
@@ -333,8 +355,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         };
       }
       // Fallback to content-script synthetic action if debugger attachment is restricted
-      await ensureDomAgent(tabId);
-      return execInContent(tabId, (p) => globalThis.__agyDomAgent?.syntheticDomAction(p), [params]);
+      return callAgent(tabId, 'syntheticDomAction', params);
     }
 
     throw new Error(`Unsupported computer action: ${action}`);
@@ -357,10 +378,6 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       }
 
       await permissions.check({ method, params, tabUrl });
-
-      if (DOM_AGENT_METHODS.has(method)) {
-        await ensureDomAgent(params.tabId);
-      }
 
       if (params.tabId !== undefined && method !== 'tabs_close') {
         void notifyOverlay(params.tabId, `Antigravity · ${method}`);
@@ -400,16 +417,16 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           result = await tabManager.resizeWindow(params);
           break;
         case 'read_page':
-          result = await execInContent(params.tabId, (p) => globalThis.__agyDomAgent.readPage(p), [params]);
+          result = await callAgent(params.tabId, 'readPage', params);
           break;
         case 'find':
-          result = await execInContent(params.tabId, (p) => globalThis.__agyDomAgent.findElements(p), [params]);
+          result = await callAgent(params.tabId, 'findElements', params);
           break;
         case 'get_page_text':
-          result = await execInContent(params.tabId, (p) => globalThis.__agyDomAgent.getPageText(p), [params]);
+          result = await callAgent(params.tabId, 'getPageText', params);
           break;
         case 'form_input':
-          result = await execInContent(params.tabId, (p) => globalThis.__agyDomAgent.formInput(p), [params]);
+          result = await callAgent(params.tabId, 'formInput', params);
           await maybeRecordGifFrame(params.tabId);
           break;
         case 'computer':
@@ -442,7 +459,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         case 'upload_image': {
           const { uploadId, ...rest } = params;
           const payload = uploadId ? { ...rest, base64Data: takeUpload(uploadId) } : rest;
-          result = await execInContent(params.tabId, (p) => globalThis.__agyDomAgent.uploadFile(p), [payload]);
+          result = await callAgent(params.tabId, 'uploadFile', payload);
           await maybeRecordGifFrame(params.tabId);
           break;
         }

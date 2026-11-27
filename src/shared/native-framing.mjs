@@ -16,6 +16,10 @@ export class NativeMessageDecoder {
     this.maxBytes = maxBytes;
     this._buffer = Buffer.alloc(0);
     this._discard = 0; // bytes of an oversize message still to skip
+    // Defer concatenation until the next message is complete (avoids O(n^2) copying).
+    this._pending = [];
+    this._pendingLen = 0;
+    this._needed = 4;
   }
 
   push(chunk) {
@@ -25,9 +29,23 @@ export class NativeMessageDecoder {
       this._discard -= skip;
       incoming = incoming.subarray(skip);
     }
-    this._buffer = this._buffer.length === 0 ? incoming : Buffer.concat([this._buffer, incoming]);
+    if (incoming.length > 0) {
+      this._pending.push(incoming);
+      this._pendingLen += incoming.length;
+    }
     const messages = [];
     const errors = [];
+    // An oversize header must be acted on immediately so its body is skipped, not buffered.
+    if (this._buffer.length + this._pendingLen < this._needed) return messages;
+    if (this._pending.length > 0) {
+      this._buffer =
+        this._buffer.length === 0 && this._pending.length === 1
+          ? this._pending[0]
+          : Buffer.concat([this._buffer, ...this._pending], this._buffer.length + this._pendingLen);
+      this._pending = [];
+      this._pendingLen = 0;
+    }
+    this._needed = 4;
 
     while (this._buffer.length >= 4) {
       const msgLen = this._buffer.readUInt32LE(0);
@@ -40,7 +58,10 @@ export class NativeMessageDecoder {
         errors.push(new Error(`Incoming native message too large: ${msgLen} bytes (skipped)`));
         continue;
       }
-      if (this._buffer.length < 4 + msgLen) break;
+      if (this._buffer.length < 4 + msgLen) {
+        this._needed = 4 + msgLen;
+        break;
+      }
 
       const rawJson = this._buffer.subarray(4, 4 + msgLen).toString('utf8');
       this._buffer = this._buffer.subarray(4 + msgLen);

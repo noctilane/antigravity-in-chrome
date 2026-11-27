@@ -22,22 +22,10 @@
       }
     };
 
-    const targetConsole = target.console;
-    if (targetConsole) {
-      for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
-        const orig = targetConsole[level];
-        if (typeof orig !== 'function') continue;
-        targetConsole[level] = function wrappedConsole(...args) {
-          pushBounded(consoleLogs, {
-            level,
-            text: args.map(formatArg).join(' '),
-            timestamp: Date.now(),
-          });
-          return orig.apply(this, args);
-        };
-      }
-    }
-
+    // console.* is intentionally not wrapped: this script runs on every page the user
+    // visits, wrapping would stringify every logged object and make DevTools attribute all
+    // logs to this file. Console history comes from CDP (Runtime.enable replays it); only
+    // uncaught errors are kept here as a fallback for when the debugger cannot attach.
     target.addEventListener?.('error', (evt) => {
       pushBounded(consoleLogs, {
         level: 'exception',

@@ -67,6 +67,11 @@ export class WsConnection extends EventEmitter {
     this.maxPayloadBytes = maxPayloadBytes;
     this.readyState = 1; // OPEN
     this._buffer = Buffer.alloc(0);
+    // Chunks are only concatenated once enough bytes for the next frame have arrived;
+    // concatenating on every chunk is O(n^2) for multi-MB frames (screenshots, GIFs).
+    this._pending = [];
+    this._pendingLen = 0;
+    this._needed = 2;
     this._fragments = [];
     this._fragmentOpcode = null;
     this._fragmentBytes = 0;
@@ -112,7 +117,20 @@ export class WsConnection extends EventEmitter {
   }
 
   _onData(chunk) {
-    this._buffer = this._buffer.length === 0 ? chunk : Buffer.concat([this._buffer, chunk]);
+    if (chunk.length > 0) {
+      this._pending.push(chunk);
+      this._pendingLen += chunk.length;
+    }
+    if (this._buffer.length + this._pendingLen < this._needed) return;
+    if (this._pending.length > 0) {
+      this._buffer =
+        this._buffer.length === 0 && this._pending.length === 1
+          ? this._pending[0]
+          : Buffer.concat([this._buffer, ...this._pending], this._buffer.length + this._pendingLen);
+      this._pending = [];
+      this._pendingLen = 0;
+    }
+    this._needed = 2;
 
     while (this._buffer.length >= 2) {
       const first = this._buffer[0];
@@ -124,11 +142,17 @@ export class WsConnection extends EventEmitter {
       let offset = 2;
 
       if (payloadLen === 126) {
-        if (this._buffer.length < 4) return;
+        if (this._buffer.length < 4) {
+          this._needed = 4;
+          return;
+        }
         payloadLen = this._buffer.readUInt16BE(2);
         offset = 4;
       } else if (payloadLen === 127) {
-        if (this._buffer.length < 10) return;
+        if (this._buffer.length < 10) {
+          this._needed = 10;
+          return;
+        }
         const bigLen = this._buffer.readBigUInt64BE(2);
         if (bigLen > BigInt(this.maxPayloadBytes)) {
           this.close(1009, 'Message too big');
@@ -147,7 +171,10 @@ export class WsConnection extends EventEmitter {
 
       const maskLen = masked ? 4 : 0;
       const totalFrameLen = offset + maskLen + payloadLen;
-      if (this._buffer.length < totalFrameLen) return;
+      if (this._buffer.length < totalFrameLen) {
+        this._needed = totalFrameLen;
+        return;
+      }
 
       const payload = Buffer.allocUnsafe(payloadLen);
       if (masked) {

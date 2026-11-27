@@ -27,6 +27,24 @@
     let nextRefCounter = 1;
     const refToEl = new Map();
     const elToRef = new WeakMap();
+    // Per-call caches (styles can change between calls, so never reuse them across calls).
+    let visibilityMemo = null;
+    let labelForMap = null;
+
+    function withCallCache(fn) {
+      return (...args) => {
+        const outer = visibilityMemo;
+        if (outer) return fn(...args); // nested public call: reuse the active cache
+        visibilityMemo = new WeakMap();
+        labelForMap = null;
+        try {
+          return fn(...args);
+        } finally {
+          visibilityMemo = null;
+          labelForMap = null;
+        }
+      };
+    }
 
     function assignRef(el) {
       let existing = elToRef.get(el);
@@ -55,6 +73,17 @@
 
     function isVisible(el) {
       if (!el || el.nodeType !== 1) return false;
+      if (visibilityMemo) {
+        const cached = visibilityMemo.get(el);
+        if (cached !== undefined) return cached;
+        const result = computeVisible(el);
+        visibilityMemo.set(el, result);
+        return result;
+      }
+      return computeVisible(el);
+    }
+
+    function computeVisible(el) {
       if (el.hidden || el.getAttribute?.('aria-hidden') === 'true') return false;
       const win = doc.defaultView || globalScope;
       if (typeof win.getComputedStyle === 'function') {
@@ -111,16 +140,47 @@
       return collapsed.length > maxLen ? collapsed.slice(0, maxLen - 1) + '…' : collapsed;
     }
 
-    function visibleTextOf(el) {
-      let out = '';
+    // Names are capped at 140 chars, so stop walking once enough collapsed text is
+    // collected; otherwise every ancestor re-walks its whole subtree (O(n * depth)).
+    const NAME_TEXT_BUDGET = 200;
+
+    function collectVisibleText(el, state) {
       for (const node of el.childNodes || []) {
+        if (state.len > NAME_TEXT_BUDGET) return;
         if (node.nodeType === 3) {
-          out += ' ' + node.nodeValue;
+          const piece = String(node.nodeValue || '').replace(/\s+/g, ' ').trim();
+          if (piece) {
+            state.parts.push(piece);
+            state.len += piece.length + 1;
+          }
         } else if (node.nodeType === 1 && !SKIP_TAGS.has(getTag(node)) && isVisible(node)) {
-          out += ' ' + visibleTextOf(node);
+          collectVisibleText(node, state);
         }
       }
-      return normalizeText(out);
+    }
+
+    function visibleTextOf(el) {
+      const state = { parts: [], len: 0 };
+      collectVisibleText(el, state);
+      return normalizeText(state.parts.join(' '));
+    }
+
+    function labelFor(id) {
+      if (!doc.querySelectorAll) return null;
+      if (!labelForMap) {
+        labelForMap = new Map();
+        try {
+          for (const label of doc.querySelectorAll('label[for]')) {
+            const key = label.getAttribute?.('for');
+            if (key && !labelForMap.has(key)) labelForMap.set(key, label);
+          }
+        } catch {
+          labelForMap = null;
+        }
+      }
+      if (labelForMap) return labelForMap.get(id) ?? null;
+      const escaped = id.replace(/"/g, '\\"');
+      return doc.querySelector?.(`label[for="${escaped}"]`) ?? null;
     }
 
     function getExplicitLabel(el) {
@@ -143,9 +203,8 @@
       if (explicit) return explicit;
 
       const id = el.id || el.getAttribute?.('id');
-      if (id && doc.querySelector) {
-        const escaped = id.replace(/"/g, '\\"');
-        const assocLabel = doc.querySelector(`label[for="${escaped}"]`);
+      if (id) {
+        const assocLabel = labelFor(id);
         if (assocLabel) return visibleTextOf(assocLabel);
       }
 
@@ -609,9 +668,9 @@
     }
 
     return {
-      readPage,
-      findElements,
-      getPageText,
+      readPage: withCallCache(readPage),
+      findElements: withCallCache(findElements),
+      getPageText: withCallCache(getPageText),
       formInput,
       locateTarget,
       locatePoint,

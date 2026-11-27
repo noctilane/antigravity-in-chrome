@@ -220,7 +220,7 @@ test('Multi-client BridgeHub + Native Messaging Host + MCP Server end-to-end too
         arguments: { tabId: 101, ref: 'ref_9', filePath: bigFile },
       });
       assert.equal(bigRes.result.isError, false, bigRes.result.content[0].text);
-      assert.match(bigRes.result.content[0].text, /"bytes": 1500000/);
+      assert.match(bigRes.result.content[0].text, /"bytes":1500000/);
       assert.ok(maxChunksSeen >= 4);
       outsideGif = await rpc1.request('tools/call', {
         name: 'gif_creator',

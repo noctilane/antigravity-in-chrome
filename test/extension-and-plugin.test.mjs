@@ -139,7 +139,9 @@ function createMockChrome() {
       scripting: {
         injectedFiles: [],
         agentInstalled: true,
+        calls: 0,
         async executeScript({ func, args = [], files }) {
+          this.calls++;
           if (files) {
             this.injectedFiles.push(...files);
             this.agentInstalled = true;
@@ -681,8 +683,10 @@ test('DOM tools inject content scripts into tabs that predate the extension', as
   const page = await runtime.dispatchCommand('read_page', { tabId: tabs[0].tabId });
   assert.match(page.tree, /button "Run"/);
   assert.deepEqual(mock.api.scripting.injectedFiles, ['content/dom-agent.js', 'content/overlay.js']);
+  const before = mock.api.scripting.calls;
   await runtime.dispatchCommand('read_page', { tabId: tabs[0].tabId });
   assert.equal(mock.api.scripting.injectedFiles.length, 2); // only once while present
+  assert.equal(mock.api.scripting.calls - before, 1); // presence check folded into the call
 });
 
 test('Raw CDP input works on tabs where scripts cannot be injected (e.g. PDF viewer)', async () => {
@@ -748,6 +752,22 @@ test('navigate settles for same-document changes and cleans up when navigation f
   assert.ok(Date.now() - t0 < 1000, 'should not wait for the 20s timeout');
   await assert.rejects(tm.navigate({ tabId: 5, url: 'back' }), /Cannot go back/);
   assert.equal(listeners.size, 0); // watcher removed on failure
+});
+
+test('Side panel state broadcasts are throttled but never drop the latest state', async () => {
+  const mock = createMockChrome();
+  const sent = [];
+  mock.api.runtime.sendMessage = async (msg) => sent.push(msg);
+  const runtime = createExtensionRuntime({ chromeApi: mock.api, timeouts: { broadcastMs: 300 } });
+  await runtime.init();
+  await new Promise((r) => setTimeout(r, 350));
+  sent.length = 0;
+  for (let i = 0; i < 20; i++) await runtime.dispatchCommand('shortcuts_list', {});
+  assert.equal(sent.length, 1, 'leading update only during the burst');
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(sent.length, 2, 'one trailing update');
+  const last = sent.at(-1);
+  assert.equal(last.state.activityLog.length, 20); // trailing update carries the final state
 });
 
 test('Native Host installer, Plugin installer, and Antigravity manifests conform to specification', () => {

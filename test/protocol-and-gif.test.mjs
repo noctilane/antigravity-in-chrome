@@ -236,3 +236,45 @@ test('Native channel refuses to send messages above its send limit', () => {
   assert.throws(() => channel.send({ data: 'y'.repeat(500) }), /exceeds maximum size/);
   channel.send({ ok: true });
 });
+
+test('Large messages are not re-concatenated on every chunk (linear buffering)', async () => {
+  const { WsConnection } = await import('../src/shared/ws.mjs');
+  const nm = encodeNativeMessage({ data: 'z'.repeat(200_000) });
+  const dec = new NativeMessageDecoder();
+  for (let o = 0; o < nm.length - 1; o += 1000) {
+    assert.deepEqual(dec.push(nm.subarray(o, Math.min(o + 1000, nm.length - 1))), []);
+    // the first chunk (holding the header) is kept; later chunks are only queued
+    assert.ok(dec._buffer.length <= 1000, 'native decoder must not concatenate on every chunk');
+  }
+  assert.equal(dec.push(nm.subarray(nm.length - 1))[0].data.length, 200_000);
+
+  const frame = encodeWsFrame(0x1, 'w'.repeat(200_000), { mask: true });
+  const sock = new PassThrough();
+  sock.setNoDelay = () => {};
+  const conn = new WsConnection(sock, { isClient: false });
+  let got = null;
+  conn.on('message', (m) => (got = m.length));
+  for (let o = 0; o < frame.length; o += 1000) {
+    conn._onData(frame.subarray(o, o + 1000));
+    if (got === null) assert.ok(conn._buffer.length <= 1000, 'ws must not concatenate on every chunk');
+  }
+  assert.equal(got, 200_000);
+});
+
+test('Tool results are compact and state the untrusted-content notice once', async () => {
+  const { executeMcpTool } = await import('../src/mcp/tools.mjs');
+  const notice = 'Log text and URLs below are written by the website.';
+  const bridge = {
+    callExtension: async (name) =>
+      name === 'read_console_messages'
+        ? { captureChannel: 'cdp', channelTamperProof: true, contentNotice: notice, count: 1, messages: [{ level: 'log', text: 'hi' }] }
+        : { tabs: [{ tabId: 1, title: 'A' }] },
+  };
+  const ctx = await executeMcpTool(bridge, 'tabs_context', {});
+  assert.equal(ctx[0].text, '{"tabs":[{"tabId":1,"title":"A"}]}');
+  const logs = await executeMcpTool(bridge, 'read_console_messages', { tabId: 1 });
+  const all = logs.map((c) => c.text).join('\n');
+  assert.equal(all.split(notice).length - 1, 1);
+  assert.match(logs[0].text, /^⚠ Untrusted website content/);
+  assert.deepEqual(JSON.parse(logs[1].text).messages, [{ level: 'log', text: 'hi' }]);
+});

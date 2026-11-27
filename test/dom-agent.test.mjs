@@ -81,6 +81,7 @@ class MiniElement {
     const matchSel = (el, s) => {
       if (s === '*') return true;
       if (s === 'input[type="file"]') return el.tagName === 'INPUT' && el.type === 'file';
+      if (s === 'label[for]') return el.tagName === 'LABEL' && el.getAttribute('for') !== null;
       const labelMatch = s.match(/^label\[for="(.+)"\]$/);
       if (labelMatch) return el.tagName === 'LABEL' && el.getAttribute('for') === labelMatch[1];
       return s.split(',').some((part) => {
@@ -280,7 +281,59 @@ test('DOM agent: deep SPA nesting, framework-safe checkbox/contenteditable input
   assert.match(nested.tree, /deeper elements omitted at depth 0/);
 });
 
-test('Page monitors capture and filter console errors and fetch requests with ring buffer clear', async () => {
+test('DOM agent computes each element style at most once per call (no O(n*depth) blowup)', () => {
+  let card = (i) => {
+    let inner = new MiniElement('div', {}, [
+      new MiniElement('label', { for: `f${i}` }, [`Field ${i}`]),
+      new MiniElement('input', { id: `f${i}` }),
+      new MiniElement('button', {}, [`Action ${i}`]),
+      ...Array.from({ length: 20 }, (_, j) => new MiniElement('li', {}, [new MiniElement('span', {}, [`Item ${i}-${j}`])])),
+    ]);
+    for (let d = 0; d < 10; d++) inner = new MiniElement('div', d === 5 ? { id: `w${i}` } : {}, [inner]);
+    return inner;
+  };
+  const body = new MiniElement('body', {}, Array.from({ length: 30 }, (_, i) => card(i)));
+  const elementCount = body.querySelectorAll('*').length;
+  let styleCalls = 0;
+  let labelQueries = 0;
+  const doc = {
+    title: 'Big',
+    location: { href: 'https://big.example.com' },
+    body,
+    documentElement: body,
+    defaultView: {
+      Event,
+      getComputedStyle: () => {
+        styleCalls++;
+        return { display: 'block', visibility: 'visible', opacity: '1' };
+      },
+    },
+    getElementById: () => null,
+    querySelector: (q) => {
+      if (q.startsWith('label[for=')) labelQueries++;
+      return body.querySelector(q);
+    },
+    querySelectorAll: (q) => body.querySelectorAll(q),
+  };
+  const agent = globalThis.__agyCreateDomAgent(doc);
+
+  const found = agent.findElements({ query: 'Action 29' });
+  assert.equal(found.matches[0].name, 'Action 29');
+  assert.ok(styleCalls <= elementCount + 1, `find: ${styleCalls} style calls for ${elementCount} elements`);
+  assert.equal(labelQueries, 0); // labels resolved from one batched lookup
+
+  styleCalls = 0;
+  const page = agent.readPage({});
+  assert.match(page.tree, /textbox "Field 7"/);
+  assert.ok(styleCalls <= elementCount + 1, `read_page: ${styleCalls} style calls`);
+
+  // Caches are per call: a style change between calls is observed
+  styleCalls = 0;
+  agent.findElements({ query: 'Action 1' });
+  assert.ok(styleCalls > 0);
+});
+
+test('Page monitors capture uncaught errors and fetch/XHR requests without touching console', async () => {
   const listeners = {};
   class FakeXHR {
     open(_m, _u) {}
@@ -303,10 +356,12 @@ test('Page monitors capture and filter console errors and fetch requests with ri
     },
   };
 
+  const originalLog = fakeWindow.console.log;
   const monitors = globalThis.__agyInstallMonitors(fakeWindow);
-  fakeWindow.console.log('boot complete');
+  assert.equal(fakeWindow.console.log, originalLog); // console is left untouched on every site
   fakeWindow.console.error('Auth token expired');
   listeners.error?.({ message: 'ReferenceError: foo is not defined', filename: 'app.js', lineno: 12 });
+  listeners.unhandledrejection?.({ reason: new Error('Auth token expired') });
 
   await fakeWindow.fetch('https://api.example.com/v1/users', { method: 'POST' });
   await fakeWindow.fetch('https://api.example.com/v1/fail');
@@ -315,8 +370,13 @@ test('Page monitors capture and filter console errors and fetch requests with ri
   xhr.send();
 
   const errOnly = monitors.readConsole({ onlyErrors: true });
-  assert.equal(errOnly.count, 2);
-  assert.match(errOnly.messages[0].text, /Auth token expired/);
+  assert.deepEqual(
+    errOnly.messages.map((m) => [m.level, m.text]),
+    [
+      ['exception', 'ReferenceError: foo is not defined'],
+      ['unhandledrejection', 'Error: Auth token expired'],
+    ],
+  );
 
   const netFiltered = monitors.readNetwork({ urlPattern: '/users', clear: true });
   assert.equal(netFiltered.count, 2);

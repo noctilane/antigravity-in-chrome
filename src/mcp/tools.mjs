@@ -383,8 +383,9 @@ export const TOOL_DEFINITIONS = [
   },
 ];
 
+// Compact JSON: pretty-printing costs the model 30-50% more tokens for the same data.
 function formatTextContent(value) {
-  const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
   return [{ type: 'text', text }];
 }
 
@@ -511,10 +512,9 @@ export async function executeMcpTool(bridgeClient, name, args = {}, { getClientR
   }
 
   if ((name === 'read_console_messages' || name === 'read_network_requests') && result?.contentNotice) {
-    return [
-      { type: 'text', text: `⚠ Untrusted website content. ${result.contentNotice}` },
-      ...formatTextContent(result),
-    ];
+    // The notice is shown once, up front; it is not repeated inside the JSON body.
+    const { contentNotice, ...body } = result;
+    return [{ type: 'text', text: `⚠ Untrusted website content. ${contentNotice}` }, ...formatTextContent(body)];
   }
 
   if (name === 'get_page_text' && typeof result?.text === 'string') {
