@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "antigravity_in_chrome": {
+      "command": "agy-node",
+      "args": [
+        "src/mcp/cli.mjs"
+      ]
+    }
+  }
+}

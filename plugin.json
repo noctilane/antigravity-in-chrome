@@ -1,0 +1,15 @@
+{
+  "name": "antigravity-in-chrome",
+  "displayName": "Antigravity in Chrome",
+  "version": "0.1.0",
+  "description": "Control and inspect your live Chrome session from Antigravity with tab groups, accessibility refs, console and network logs, GIF recording, and side panel approvals.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "Noctilane"
+  },
+  "suggestedPrompts": [
+    "Inspect my attached Chrome tab and summarize any console or network errors",
+    "Read the current form on my Chrome tab and fill out the fields",
+    "Walk through my web app in Chrome and export an animated GIF of the flow"
+  ]
+}
