@@ -2,6 +2,7 @@
   if (globalScope.__agyOverlay) return;
 
   const HOST_ID = '__antigravity-chrome-overlay';
+  const shadowRoots = new WeakMap();
   let hideTimer = null;
 
   function ensureHost(doc) {
@@ -11,7 +12,9 @@
     host = doc.createElement('div');
     host.id = HOST_ID;
     host.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;';
-    const shadow = host.attachShadow({ mode: 'open' });
+    // closed: page scripts cannot reach the Stop button (Stop is latched until Resume)
+    const shadow = host.attachShadow({ mode: 'closed' });
+    shadowRoots.set(host, shadow);
     shadow.innerHTML = `
       <style>
         .frame {
@@ -83,7 +86,7 @@
   function show(label = 'Antigravity active', autoHideMs = 4000, doc = globalScope.document) {
     if (!doc) return;
     const host = ensureHost(doc);
-    const labelEl = host.shadowRoot?.querySelector('.label');
+    const labelEl = shadowRoots.get(host)?.querySelector('.label');
     if (labelEl) labelEl.textContent = label;
     if (hideTimer) clearTimeout(hideTimer);
     if (autoHideMs > 0) {

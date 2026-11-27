@@ -15,40 +15,63 @@ export class NativeMessageDecoder {
   constructor({ maxBytes = DEFAULT_MAX_BYTES } = {}) {
     this.maxBytes = maxBytes;
     this._buffer = Buffer.alloc(0);
+    this._discard = 0; // bytes of an oversize message still to skip
   }
 
   push(chunk) {
-    const incoming = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    let incoming = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    if (this._discard > 0) {
+      const skip = Math.min(this._discard, incoming.length);
+      this._discard -= skip;
+      incoming = incoming.subarray(skip);
+    }
     this._buffer = this._buffer.length === 0 ? incoming : Buffer.concat([this._buffer, incoming]);
     const messages = [];
+    const errors = [];
 
     while (this._buffer.length >= 4) {
       const msgLen = this._buffer.readUInt32LE(0);
       if (msgLen > this.maxBytes) {
-        this._buffer = Buffer.alloc(0);
-        throw new Error(`Incoming native message too large: ${msgLen} bytes`);
+        // Skip the whole oversize body so following messages stay in sync.
+        const available = this._buffer.length - 4;
+        const skip = Math.min(msgLen, available);
+        this._discard = msgLen - skip;
+        this._buffer = this._buffer.subarray(4 + skip);
+        errors.push(new Error(`Incoming native message too large: ${msgLen} bytes (skipped)`));
+        continue;
       }
       if (this._buffer.length < 4 + msgLen) break;
 
       const rawJson = this._buffer.subarray(4, 4 + msgLen).toString('utf8');
       this._buffer = this._buffer.subarray(4 + msgLen);
-      messages.push(JSON.parse(rawJson));
+      try {
+        messages.push(JSON.parse(rawJson));
+      } catch (err) {
+        errors.push(err);
+      }
     }
 
+    if (errors.length > 0) {
+      const err = errors[0];
+      err.messages = messages; // still deliver the valid ones
+      throw err;
+    }
     return messages;
   }
 }
 
-export function attachNativeStream(readable, writable, { onMessage, onError, onClose, maxBytes } = {}) {
+export function attachNativeStream(readable, writable, { onMessage, onError, onClose, maxBytes, maxSendBytes } = {}) {
   const decoder = new NativeMessageDecoder({ maxBytes });
   readable.on('data', (chunk) => {
+    let msgs;
     try {
-      const msgs = decoder.push(chunk);
-      for (const msg of msgs) {
-        onMessage?.(msg);
-      }
+      msgs = decoder.push(chunk);
     } catch (err) {
+      msgs = err.messages ?? [];
       onError?.(err);
+    }
+    for (const msg of msgs) {
+      onMessage?.(msg);
     }
   });
   readable.on('error', (err) => onError?.(err));
@@ -57,7 +80,7 @@ export function attachNativeStream(readable, writable, { onMessage, onError, onC
 
   return {
     send(msg) {
-      writable.write(encodeNativeMessage(msg, maxBytes));
+      writable.write(encodeNativeMessage(msg, maxSendBytes ?? maxBytes));
     },
   };
 }

@@ -20,6 +20,7 @@
     'slider',
     'spinbutton',
   ]);
+  const MAX_DOM_DEPTH = 400;
   const SKIP_TAGS = new Set(['script', 'style', 'noscript', 'template', 'svg', 'path', 'head', 'meta', 'link']);
 
   function createAgentInstance(doc) {
@@ -199,9 +200,12 @@
       const lines = [];
       let totalChars = 0;
       let truncated = false;
+      let depthLimited = false;
 
-      function visit(el, currentDepth, indent) {
-        if (truncated || currentDepth > depth || !el || el.nodeType !== 1) return;
+      // `depth` limits nesting of *emitted* nodes. Layout wrappers (div soup in SPAs) do not
+      // count, otherwise ordinary apps exceed the limit before reaching any content.
+      function visit(el, domDepth, indent) {
+        if (truncated || domDepth > MAX_DOM_DEPTH || !el || el.nodeType !== 1) return;
         const tag = getTag(el);
         if (SKIP_TAGS.has(tag) || el.id === '__antigravity-chrome-overlay') return;
         if (!isVisible(el)) return;
@@ -220,6 +224,11 @@
         const shouldEmit = filter === 'interactive' ? interactive : semantic;
 
         const isLandmarkContainer = ['main', 'navigation', 'article', 'form'].includes(role);
+
+        if (shouldEmit && indent > depth) {
+          depthLimited = true;
+          return;
+        }
 
         if (shouldEmit) {
           const name = interactive
@@ -264,11 +273,14 @@
           if (interactive && !isInteractive(child, inferRole(child)) && (child.children?.length ?? 0) === 0) {
             continue;
           }
-          visit(child, currentDepth + 1, nextIndent);
+          visit(child, domDepth + 1, nextIndent);
         }
       }
 
       visit(root, 0, 0);
+      if (depthLimited && !truncated) {
+        lines.push(`... [deeper elements omitted at depth ${depth}; pass ref_id of a container or a larger depth]`);
+      }
       const win = doc.defaultView || globalScope;
       return {
         title: doc.title || '',
@@ -398,6 +410,15 @@
       }
     }
 
+    function setNativeChecked(el, checked) {
+      const win = doc.defaultView || globalScope;
+      const descriptor = win.HTMLInputElement?.prototype
+        ? Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'checked')
+        : null;
+      if (descriptor?.set) descriptor.set.call(el, checked);
+      else el.checked = checked;
+    }
+
     function dispatchBubblingEvent(el, type) {
       const win = doc.defaultView || globalScope;
       const EventCtor = win.Event || Event;
@@ -417,9 +438,15 @@
 
       if (tag === 'input' && (inputType === 'checkbox' || inputType === 'radio')) {
         const desired = typeof value === 'string' ? value.toLowerCase() === 'true' : Boolean(value);
-        el.checked = desired;
-        dispatchBubblingEvent(el, 'input');
-        dispatchBubblingEvent(el, 'change');
+        // A real click keeps React/Vue state in sync (assigning .checked bypasses React's
+        // value tracker, so onChange never fires). Fall back to the native setter + events.
+        if (el.checked !== desired && typeof el.click === 'function') el.click();
+        if (el.checked !== desired) {
+          setNativeChecked(el, desired);
+          dispatchBubblingEvent(el, 'click');
+          dispatchBubblingEvent(el, 'input');
+          dispatchBubblingEvent(el, 'change');
+        }
         return { ref, tag, type: inputType, checked: el.checked };
       }
 
@@ -440,9 +467,22 @@
       }
 
       if (el.isContentEditable || el.getAttribute?.('contenteditable') === 'true') {
-        el.textContent = String(value);
-        dispatchBubblingEvent(el, 'input');
-        dispatchBubblingEvent(el, 'change');
+        // Rich editors (ProseMirror, Lexical, Draft) only observe real editing input;
+        // replacing textContent desyncs or wipes their model.
+        let inserted = false;
+        const sel = doc.getSelection?.() ?? (doc.defaultView || globalScope).getSelection?.();
+        if (sel && typeof doc.createRange === 'function' && typeof doc.execCommand === 'function') {
+          const range = doc.createRange();
+          range.selectNodeContents(el);
+          sel.removeAllRanges();
+          sel.addRange(range);
+          inserted = doc.execCommand('insertText', false, String(value));
+        }
+        if (!inserted) {
+          el.textContent = String(value);
+          dispatchBubblingEvent(el, 'input');
+          dispatchBubblingEvent(el, 'change');
+        }
         return { ref, tag, contentEditable: true, value: el.textContent };
       }
 
@@ -456,7 +496,8 @@
       if (ref) {
         const el = resolveRef(ref);
         if (!el) throw new Error(`Element ${ref} not found or stale. Call read_page to refresh refs.`);
-        el.scrollIntoView?.({ block: 'center', inline: 'center' });
+        // instant: with `scroll-behavior: smooth` the rect would be read mid-animation
+        el.scrollIntoView?.({ block: 'center', inline: 'center', behavior: 'instant' });
         const rect = getRect(el);
         return {
           el,
@@ -471,6 +512,12 @@
         return { el, x, y, rect: el ? getRect(el) : null };
       }
       return { el: doc.activeElement || doc.body, x: 0, y: 0, rect: null };
+    }
+
+    /** Serializable variant for the service worker (DOM nodes cannot cross executeScript). */
+    function locatePoint(params) {
+      const { el, x, y, rect } = locateTarget(params);
+      return { found: Boolean(el), x, y, rect };
     }
 
     function syntheticDomAction(params) {
@@ -567,6 +614,7 @@
       getPageText,
       formInput,
       locateTarget,
+      locatePoint,
       syntheticDomAction,
       uploadFile,
       resolveRef,

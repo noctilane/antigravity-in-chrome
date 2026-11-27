@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 import { createExtensionRuntime } from '../extension/background/service-worker.js';
@@ -11,6 +12,7 @@ import { installAntigravityPlugin } from '../scripts/install-plugin.mjs';
 import { computeClientProof, computeServerProof } from '../src/shared/bridge-auth.mjs';
 import { DEFAULT_EXTENSION_ID } from '../src/shared/constants.mjs';
 
+const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 
@@ -22,6 +24,21 @@ function createMockChrome() {
   const groups = new Map();
   const store = {};
   const cdpCalls = [];
+  const updatedListeners = new Set();
+  const emitUpdated = (tabId, info) => updatedListeners.forEach((fn) => fn(tabId, info));
+  // Like Chrome: tabs.update() resolves while the old page is still "complete"; the new
+  // load is announced asynchronously via onUpdated (loading -> complete).
+  const simulateNavigation = (t, url) => {
+    setTimeout(() => {
+      t.status = 'loading';
+      emitUpdated(t.id, { status: 'loading', url });
+      setTimeout(() => {
+        t.url = url;
+        t.status = 'complete';
+        emitUpdated(t.id, { status: 'complete' });
+      }, 5);
+    }, 2);
+  };
   const png16Base64 = fs.readFileSync(path.join(REPO_ROOT, 'extension', 'icons', 'icon16.png')).toString('base64');
 
   return {
@@ -93,8 +110,14 @@ function createMockChrome() {
         },
         async update(tabId, patch) {
           const t = tabs.get(tabId);
-          Object.assign(t, patch, { status: 'complete' });
+          const { url, ...rest } = patch;
+          Object.assign(t, rest);
+          if (url !== undefined) simulateNavigation(t, url);
           return t;
+        },
+        async reload(tabId) {
+          const t = tabs.get(tabId);
+          simulateNavigation(t, t.url);
         },
         async remove(tabId) {
           tabs.delete(tabId);
@@ -103,7 +126,10 @@ function createMockChrome() {
         async captureVisibleTab() {
           return `data:image/png;base64,${png16Base64}`;
         },
-        onUpdated: { addListener() {}, removeListener() {} },
+        onUpdated: {
+          addListener: (fn) => updatedListeners.add(fn),
+          removeListener: (fn) => updatedListeners.delete(fn),
+        },
       },
       windows: {
         async update(windowId, bounds) {
@@ -111,9 +137,21 @@ function createMockChrome() {
         },
       },
       scripting: {
-        async executeScript({ func, args = [] }) {
+        injectedFiles: [],
+        agentInstalled: true,
+        async executeScript({ func, args = [], files }) {
+          if (files) {
+            this.injectedFiles.push(...files);
+            this.agentInstalled = true;
+            return [];
+          }
+          if (!this.agentInstalled) {
+            delete globalThis.__agyDomAgent;
+            return [{ result: await func(...args) }];
+          }
           globalThis.__agyDomAgent = {
             locateTarget: () => ({ x: 240, y: 180 }),
+            locatePoint: () => ({ found: true, x: 240, y: 180 }),
             readPage: () => ({ title: 'Staging', url: 'https://staging.example.com', viewportWidth: 1280, viewportHeight: 800, tree: '[ref_1] button "Run"' }),
             formInput: ({ ref, value }) => ({ ref, value }),
           };
@@ -186,6 +224,7 @@ test('Extension MV3 runtime enforces tab-group isolation, permission approvals, 
   assert.equal(navRes.url, 'https://staging.example.com/dashboard');
 
   await runtime.dispatchCommand('computer', { tabId, action: 'left_click', ref: 'ref_1', modifiers: 'shift' });
+  await assert.rejects(runtime.dispatchCommand('computer', { tabId, action: 'left_click' }), /needs a ref or a coordinate/);
   assert.ok(mock.cdpCalls.some((c) => c.method === 'Input.dispatchMouseEvent' && c.params.x === 240 && c.params.modifiers === 8));
 
   await runtime.dispatchCommand('computer', {
@@ -243,6 +282,12 @@ test('Extension MV3 runtime enforces tab-group isolation, permission approvals, 
   await new Promise((r) => setTimeout(r, 10));
   await runtime.emergencyStop();
   await assert.rejects(denyPromise, /Stopped by user/);
+
+  // Stop is latched: the agent's next command is refused until the user resumes
+  await assert.rejects(runtime.dispatchCommand('read_page', { tabId }), /Stopped by the user in Chrome/);
+  assert.equal(runtime.getPublicState().stoppedByUser, true);
+  runtime.resume();
+  assert.match((await runtime.dispatchCommand('read_page', { tabId })).tree, /button "Run"/);
 });
 
 test('Extension refuses WebSocket bridge servers that cannot prove the pairing key', async () => {
@@ -376,6 +421,7 @@ test('Console/network reads use tamper-proof CDP capture and label page-hook dat
     await runtime.emergencyStop();
     assert.equal(runtime.cdpMonitor.isMonitoring(tabId), false);
     assert.equal(runtime.cdpInput._pinnedTabs.size, 0);
+    runtime.resume();
 
     // Debugger unavailable -> page-reported data only, explicitly untrusted
     mock.api.debugger.attach = async () => {
@@ -429,6 +475,12 @@ test('Runtime messages: side panel controls only, overlay Stop allowed, reconnec
   assert.equal(await send({ type: 'agy:set-permission-mode', mode: 'skip_all' }, { id: 'other-ext' }), 'ignored');
   // ...but the page overlay's Stop button works, and the side panel can change settings
   assert.deepEqual(await send({ type: 'agy:user-stop' }, { id: 'self-ext', tab: { id: 1 } }), { ok: true });
+  assert.equal(runtime.getPublicState().stoppedByUser, true);
+  // A page (content script) can stop but never resume the agent
+  assert.equal(await send({ type: 'agy:resume' }, { id: 'self-ext', tab: { id: 1 } }), 'ignored');
+  assert.equal(runtime.getPublicState().stoppedByUser, true);
+  assert.deepEqual(await send({ type: 'agy:resume' }, { id: 'self-ext' }), { ok: true });
+  assert.equal(runtime.getPublicState().stoppedByUser, false);
   assert.deepEqual(await send({ type: 'agy:set-permission-mode', mode: 'ask' }, { id: 'self-ext' }), { ok: true });
   assert.equal(runtime.permissions.mode, 'ask');
 
@@ -460,6 +512,242 @@ test('WebSocket fallback gives up on a server that never sends auth_challenge', 
   await new Promise((r) => setTimeout(r, 40));
   assert.equal(sockets[0].readyState, 3);
   assert.equal(runtime.getPublicState().connectionStatus, 'disconnected');
+});
+
+function withDialogDebugger(mock, { dialogOnEnable = null } = {}) {
+  const listeners = [];
+  mock.api.debugger.onEvent = { addListener: (fn) => listeners.push(fn) };
+  const emit = (tabId, method, params) => listeners.forEach((fn) => fn({ tabId }, method, params));
+  const state = { open: new Map() };
+  const origSend = mock.api.debugger.sendCommand;
+  mock.api.debugger.sendCommand = async (target, method, params) => {
+    const { tabId } = target;
+    if (method === 'Page.enable' && dialogOnEnable && !state.open.has(tabId)) {
+      state.open.set(tabId, dialogOnEnable);
+      emit(tabId, 'Page.javascriptDialogOpening', dialogOnEnable);
+    }
+    if (method === 'Input.dispatchMouseEvent' && params.type === 'mousePressed' && state.nextClickDialog) {
+      const d = state.nextClickDialog;
+      state.nextClickDialog = null;
+      state.open.set(tabId, d);
+      setTimeout(() => emit(tabId, 'Page.javascriptDialogOpening', d), 1);
+      return new Promise(() => {}); // like Chrome: blocked until the dialog closes
+    }
+    if (method === 'Page.handleJavaScriptDialog') {
+      if (!state.open.has(tabId)) throw new Error('No dialog is showing');
+      state.open.delete(tabId);
+      emit(tabId, 'Page.javascriptDialogClosed', { result: params.accept });
+      return {};
+    }
+    return origSend(target, method, params);
+  };
+  return state;
+}
+
+test('JavaScript dialogs opened by an action are reported and can be handled', async () => {
+  const mock = createMockChrome();
+  const dbg = withDialogDebugger(mock);
+  const runtime = createExtensionRuntime({ chromeApi: mock.api });
+  await runtime.init();
+  const { tabs } = await runtime.dispatchCommand('tabs_context', { createIfEmpty: true });
+  const tabId = tabs[0].tabId;
+
+  dbg.nextClickDialog = { type: 'confirm', message: 'Delete project?', url: 'https://app.example.com' };
+  const click = await runtime.dispatchCommand('computer', { tabId, action: 'left_click', coordinate: [10, 10] });
+  assert.equal(click.dialogOpened.type, 'confirm');
+  assert.equal(click.dialogOpened.message, 'Delete project?');
+  assert.ok(mock.cdpCalls.some((c) => c.method === 'Page.enable'));
+
+  const ctx = await runtime.dispatchCommand('tabs_context', {});
+  assert.equal(ctx.tabs[0].pendingDialog.message, 'Delete project?');
+  await assert.rejects(runtime.dispatchCommand('read_page', { tabId }), /blocked by a JavaScript confirm dialog: "Delete project\?"/);
+  const blockedType = await runtime.dispatchCommand('computer', { tabId, action: 'type', text: 'x' });
+  assert.equal(blockedType.dialogOpened.type, 'confirm');
+  assert.ok(!mock.cdpCalls.some((c) => c.method === 'Input.insertText')); // never sent behind the dialog
+  // Coordinate clicks are refused too (reported, not queued behind the dialog)
+  const blockedClick = await runtime.dispatchCommand('computer', { tabId, action: 'left_click', coordinate: [5, 5] });
+  assert.equal(blockedClick.dialogOpened.message, 'Delete project?');
+  // ...but screenshots still work so the agent can see the dialog
+  const seen = await runtime.dispatchCommand('computer', { tabId, action: 'screenshot' });
+  assert.ok(seen.base64Data);
+
+  const handled = await runtime.dispatchCommand('handle_dialog', { tabId, action: 'dismiss' });
+  assert.deepEqual([handled.handled, handled.accepted, handled.dialog.type], [true, false, 'confirm']);
+  assert.equal((await runtime.dispatchCommand('tabs_context', {})).tabs[0].pendingDialog, undefined);
+  assert.match((await runtime.dispatchCommand('read_page', { tabId })).tree, /button/);
+
+  await assert.rejects(runtime.dispatchCommand('handle_dialog', { tabId, action: 'accept' }), /No JavaScript dialog is open/);
+  await assert.rejects(runtime.dispatchCommand('handle_dialog', { tabId, action: 'maybe' }), /accept" or "dismiss/);
+
+  // In "ask" mode, answering a dialog needs user approval like any other mutating action
+  await runtime.permissions.setMode('ask');
+  const pendingHandle = runtime.dispatchCommand('handle_dialog', { tabId, action: 'accept' });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(runtime.permissions.listPending()[0].summary, 'Accept page dialog');
+  runtime.permissions.rejectAll('denied');
+  await assert.rejects(pendingHandle, /denied/);
+  await runtime.cdpInput.detachAll();
+});
+
+test('Content-script commands fail fast when a dialog (or anything) blocks the page', async () => {
+  const mock = createMockChrome();
+  withDialogDebugger(mock, { dialogOnEnable: { type: 'alert', message: 'Session expired', url: 'https://app.example.com' } });
+  const runtime = createExtensionRuntime({ chromeApi: mock.api, timeouts: { contentScriptMs: 30 } });
+  await runtime.init();
+  const { tabs } = await runtime.dispatchCommand('tabs_context', { createIfEmpty: true });
+  const tabId = tabs[0].tabId;
+  mock.api.scripting.executeScript = () => new Promise(() => {}); // page main thread blocked
+
+  // Dialog already open before the debugger attached: found by the probe
+  await assert.rejects(runtime.dispatchCommand('read_page', { tabId }), /blocked by a JavaScript alert dialog: "Session expired"/);
+  await runtime.dispatchCommand('handle_dialog', { tabId, action: 'accept' });
+
+  // No dialog at all -> clear timeout error instead of the 90s hub timeout
+  const plain = createMockChrome();
+  const rt2 = createExtensionRuntime({ chromeApi: plain.api, timeouts: { contentScriptMs: 30 } });
+  await rt2.init();
+  const ctx2 = await rt2.dispatchCommand('tabs_context', { createIfEmpty: true });
+  plain.api.scripting.executeScript = () => new Promise(() => {});
+  await assert.rejects(rt2.dispatchCommand('get_page_text', { tabId: ctx2.tabs[0].tabId }), /did not respond within 30ms/);
+  await runtime.cdpInput.detachAll();
+  await rt2.cdpInput.detachAll();
+});
+
+function makePngBase64(width, height) {
+  const zlib = require('node:zlib');
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const td = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(zlib.crc32(td) >>> 0);
+    return Buffer.concat([len, td, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  const raw = Buffer.alloc((width * 4 + 1) * height);
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', zlib.deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]).toString('base64');
+}
+
+test('Screenshots are returned in CSS pixels; zoom clips account for page scroll', async () => {
+  const mock = createMockChrome(); // captureVisibleTab yields a 16x16 PNG
+  const scaled = [];
+  const runtime = createExtensionRuntime({
+    chromeApi: mock.api,
+    imageScaler: async (b64, w, h) => {
+      scaled.push([w, h]);
+      return makePngBase64(w, h);
+    },
+  });
+  await runtime.init();
+  const { tabs } = await runtime.dispatchCommand('tabs_context', { createIfEmpty: true });
+  const tabId = tabs[0].tabId;
+  Object.assign(mock.tabsMap.get(tabId), { width: 8, height: 8 }); // Retina: 2 device px per CSS px
+
+  const shot = await runtime.dispatchCommand('computer', { tabId, action: 'screenshot' });
+  assert.deepEqual(scaled, [[8, 8]]);
+  assert.deepEqual([shot.imageWidth, shot.viewportWidth, shot.coordinateScale], [8, 8, 1]);
+
+  // Without a scaler the agent is told how to convert coordinates
+  const rt2 = createExtensionRuntime({ chromeApi: mock.api, imageScaler: null });
+  await rt2.init();
+  const raw = await rt2.dispatchCommand('computer', { tabId, action: 'screenshot' });
+  assert.deepEqual([raw.imageWidth, raw.coordinateScale], [16, 2]);
+
+  // zoom: viewport-relative region -> document-relative CDP clip
+  const origSend = mock.api.debugger.sendCommand;
+  mock.api.debugger.sendCommand = async (target, method, params) =>
+    method === 'Page.getLayoutMetrics' ? { cssVisualViewport: { pageX: 0, pageY: 500 } } : origSend(target, method, params);
+  await runtime.dispatchCommand('computer', { tabId, action: 'zoom', region: [10, 20, 110, 70] });
+  const clip = mock.cdpCalls.filter((c) => c.method === 'Page.captureScreenshot').at(-1).params.clip;
+  assert.deepEqual([clip.x, clip.y, clip.width, clip.height], [10, 520, 100, 50]);
+  await runtime.cdpInput.detachAll();
+});
+
+test('DOM tools inject content scripts into tabs that predate the extension', async () => {
+  const mock = createMockChrome();
+  const runtime = createExtensionRuntime({ chromeApi: mock.api });
+  await runtime.init();
+  const { tabs } = await runtime.dispatchCommand('tabs_context', { createIfEmpty: true });
+  mock.api.scripting.agentInstalled = false; // e.g. extension reloaded after the tab was opened
+  const page = await runtime.dispatchCommand('read_page', { tabId: tabs[0].tabId });
+  assert.match(page.tree, /button "Run"/);
+  assert.deepEqual(mock.api.scripting.injectedFiles, ['content/dom-agent.js', 'content/overlay.js']);
+  await runtime.dispatchCommand('read_page', { tabId: tabs[0].tabId });
+  assert.equal(mock.api.scripting.injectedFiles.length, 2); // only once while present
+});
+
+test('Raw CDP input works on tabs where scripts cannot be injected (e.g. PDF viewer)', async () => {
+  const mock = createMockChrome();
+  const runtime = createExtensionRuntime({ chromeApi: mock.api });
+  await runtime.init();
+  const { tabs } = await runtime.dispatchCommand('tabs_context', { createIfEmpty: true });
+  const tabId = tabs[0].tabId;
+  mock.api.scripting.executeScript = async () => {
+    throw new Error('Cannot access contents of the page');
+  };
+  await runtime.dispatchCommand('computer', { tabId, action: 'key', text: 'Enter' });
+  await runtime.dispatchCommand('computer', { tabId, action: 'left_click', coordinate: [50, 60] });
+  assert.ok(mock.cdpCalls.some((c) => c.method === 'Input.dispatchKeyEvent' && c.params.key === 'Enter'));
+  assert.ok(mock.cdpCalls.some((c) => c.method === 'Input.dispatchMouseEvent' && c.params.x === 50));
+  await runtime.cdpInput.detachAll();
+});
+
+test('Stop stays latched across a service-worker restart', async () => {
+  const mock = createMockChrome();
+  const first = createExtensionRuntime({ chromeApi: mock.api });
+  await first.init();
+  await first.emergencyStop();
+  const restarted = createExtensionRuntime({ chromeApi: mock.api }); // same storage, fresh memory
+  await restarted.init();
+  assert.equal(restarted.getPublicState().stoppedByUser, true);
+  await assert.rejects(restarted.dispatchCommand('tabs_context', {}), /Stopped by the user/);
+  restarted.resume();
+  await new Promise((r) => setTimeout(r, 5));
+  const again = createExtensionRuntime({ chromeApi: mock.api });
+  await again.init();
+  assert.equal(again.getPublicState().stoppedByUser, false);
+});
+
+test('navigate settles for same-document changes and cleans up when navigation fails', async () => {
+  const { TabGroupManager } = await import('../extension/background/tab-manager.js');
+  const listeners = new Set();
+  const tab = { id: 5, groupId: 1, status: 'complete', url: 'https://app.example.com/' };
+  const chromeApi = {
+    tabGroups: { get: async () => ({ id: 1 }), query: async () => [{ id: 1 }] },
+    tabs: {
+      get: async () => tab,
+      update: async (_id, { url }) => {
+        // fragment change: url update but no loading/complete cycle
+        setTimeout(() => {
+          tab.url = url;
+          listeners.forEach((fn) => fn(5, { url }));
+        }, 1);
+      },
+      goBack: async () => {
+        throw new Error('Cannot go back');
+      },
+      onUpdated: { addListener: (fn) => listeners.add(fn), removeListener: (fn) => listeners.delete(fn) },
+    },
+  };
+  const tm = new TabGroupManager({ chromeApi });
+  tm._cachedGroupId = 1;
+  const t0 = Date.now();
+  const origWatch = tm.watchNavigation.bind(tm);
+  tm.watchNavigation = (id, timeout) => origWatch(id, timeout, { idleMs: 20 });
+  const res = await tm.navigate({ tabId: 5, url: 'https://app.example.com/#settings' });
+  assert.equal(res.url, 'https://app.example.com/#settings');
+  assert.ok(Date.now() - t0 < 1000, 'should not wait for the 20s timeout');
+  await assert.rejects(tm.navigate({ tabId: 5, url: 'back' }), /Cannot go back/);
+  assert.equal(listeners.size, 0); // watcher removed on failure
 });
 
 test('Native Host installer, Plugin installer, and Antigravity manifests conform to specification', () => {

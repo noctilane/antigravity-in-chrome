@@ -191,3 +191,48 @@ test('WebSocket upgrade never drops frames sent together with (or right after) t
     await new Promise((r) => server.close(r));
   }
 });
+
+test('describeKey produces CDP key events that actually type and trigger defaults', async () => {
+  const { describeKey } = await import('../extension/background/cdp-input.js');
+  // Enter carries "\r" so forms submit; Space carries " "
+  assert.equal(describeKey('Enter').text, '\r');
+  assert.equal(describeKey('Return').key, 'Enter');
+  assert.equal(describeKey('Space').text, ' ');
+  // Printable keys insert text; shift uppercases letters
+  assert.deepEqual(
+    [describeKey('a').text, describeKey('shift+a').text, describeKey('shift+a').key],
+    ['a', 'A', 'A'],
+  );
+  assert.equal(describeKey('7').code, 'Digit7');
+  assert.equal(describeKey('a').code, 'KeyA');
+  // Shortcuts carry no text; Cmd editing shortcuts carry macOS editing commands
+  assert.equal(describeKey('ctrl+a').text, undefined);
+  assert.deepEqual(describeKey('cmd+a').commands, ['selectAll']);
+  assert.deepEqual(describeKey('cmd+shift+z').commands, ['redo']);
+  assert.equal(describeKey('cmd+a').modifiers, 4);
+  assert.equal(describeKey('Esc').key, 'Escape');
+  assert.equal(describeKey('ctrl++').key, '+');
+});
+
+test('NativeMessageDecoder skips an oversize message and stays in sync', () => {
+  const decoder = new NativeMessageDecoder({ maxBytes: 64 });
+  const big = encodeNativeMessage({ pad: 'x'.repeat(200) }, 10_000);
+  const ok = encodeNativeMessage({ id: 'after' });
+  const stream = Buffer.concat([big, ok]);
+  // Deliver in awkward pieces: header + part of the oversize body, then the rest
+  let err;
+  try {
+    decoder.push(stream.subarray(0, 50));
+  } catch (e) {
+    err = e;
+  }
+  assert.match(err.message, /too large/);
+  assert.deepEqual(decoder.push(stream.subarray(50)), [{ id: 'after' }]);
+});
+
+test('Native channel refuses to send messages above its send limit', () => {
+  const out = new PassThrough();
+  const channel = attachNativeStream(new PassThrough(), out, { maxSendBytes: 100 });
+  assert.throws(() => channel.send({ data: 'y'.repeat(500) }), /exceeds maximum size/);
+  channel.send({ ok: true });
+});

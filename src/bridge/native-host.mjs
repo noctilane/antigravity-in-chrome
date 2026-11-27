@@ -3,12 +3,15 @@ import { pathToFileURL } from 'node:url';
 
 import { attachNativeStream } from '../shared/native-framing.mjs';
 import { connectWebSocket } from '../shared/ws.mjs';
+
+export const MAX_HOST_TO_CHROME_BYTES = 1024 * 1024;
 import { BridgeClient } from './client.mjs';
 
 export async function startNativeMessagingBridge({
   readable = process.stdin,
   writable = process.stdout,
   clientOptions = {},
+  onShutdown,
 } = {}) {
   const bridgeClient = new BridgeClient({ ...clientOptions, unref: false });
   let ws;
@@ -39,9 +42,11 @@ export async function startNativeMessagingBridge({
       // ignore
     }
     await bridgeClient.close();
+    onShutdown?.();
   };
 
   const nativeChannel = attachNativeStream(readable, writable, {
+    maxSendBytes: MAX_HOST_TO_CHROME_BYTES,
     onMessage: (msg) => {
       if (ws.readyState === 1) {
         ws.send(msg);
@@ -53,11 +58,19 @@ export async function startNativeMessagingBridge({
   });
 
   ws.on('message', (raw) => {
+    let parsed;
     try {
-      const parsed = typeof raw === 'string' ? JSON.parse(raw) : JSON.parse(raw.toString('utf8'));
-      nativeChannel.send(parsed);
+      parsed = typeof raw === 'string' ? JSON.parse(raw) : JSON.parse(raw.toString('utf8'));
     } catch {
-      // ignore malformed messages
+      return; // ignore malformed messages
+    }
+    try {
+      nativeChannel.send(parsed);
+    } catch (err) {
+      // Chrome kills the port on a >1 MB host->extension message; fail just this request.
+      if (parsed?.id !== undefined && ws.readyState === 1) {
+        ws.send({ id: parsed.id, error: { message: err.message } });
+      }
     }
   });
 
@@ -69,7 +82,9 @@ export async function startNativeMessagingBridge({
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
-  startNativeMessagingBridge().catch((err) => {
+  // Exit when the hub link drops: an idle process would keep Chrome's port open, leaving the
+  // extension "Connected · Native" to nothing. Exiting fires onDisconnect, so it reconnects.
+  startNativeMessagingBridge({ onShutdown: () => process.exit(0) }).catch((err) => {
     process.stderr.write(`[antigravity-in-chrome-host] ${err.stack || err.message}\n`);
     process.exit(1);
   });

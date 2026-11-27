@@ -3,7 +3,10 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import test from 'node:test';
+
+const require = createRequire(import.meta.url);
 
 import { BridgeHub, getDefaultIpcSocketPath } from '../src/bridge/hub.mjs';
 import {
@@ -222,4 +225,26 @@ test('BridgeHub only routes commands to an extension that proves the pairing key
   } finally {
     await hub.close();
   }
+});
+
+test('BridgeClient never resends a command after a timeout, only when the hub is unreachable', async () => {
+  const { BridgeClient } = await import('../src/bridge/client.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-retry-'));
+  const client = new BridgeClient({ stateFilePath: path.join(tmp, 'bridge.json'), ipcSocketPath: null, listenTcp: false });
+  client.ensureHub = async () => {
+    client._remoteState = client._remoteState ?? { host: '127.0.0.1', port: 1, token: 't' };
+    return { mode: 'remote', state: client._remoteState };
+  };
+  let sends = 0;
+  client.createConnection = () => {
+    sends++;
+    const { Duplex } = require('node:stream');
+    const sock = new Duplex({ read() {}, write(_c, _e, cb) { cb(); } });
+    sock.setTimeout = () => sock;
+    sock.setNoDelay = () => {};
+    sock.setKeepAlive = () => {};
+    return sock; // never answers -> request times out
+  };
+  await assert.rejects(client.callExtension('computer', { action: 'left_click' }, { timeoutMs: 1 }), /timed out/);
+  assert.equal(sends, 1);
 });

@@ -12,13 +12,13 @@
 - **이중 로컬 전송 계층 (Zero NPM Dependencies)**:
   - **Chrome Native Messaging** (`com.antigravity.chrome`) 및 **로컬 WebSocket 폴백** (`ws://127.0.0.1:47321/ws`, 페어링 키 기반 상호 인증) 동시 지원.
   - **Multi-Client IPC Hub**: 여러 Antigravity 창/세션이 동시에 MCP 서버를 띄워도 단일 로컬 IPC 소켓 허브를 공유해 포트 충돌 없이 동일한 Chrome 확장과 통신합니다.
-- **16개 Claude-in-Chrome 호환 MCP 도구**:
+- **17개 Claude-in-Chrome 호환 MCP 도구**:
   - 탭 관리: `tabs_context`, `tabs_create`, `tabs_close`, `navigate`, `resize_window`
   - 시맨틱 DOM 읽기/검색: `read_page` (접근성 트리 + `ref_1` ID 발급), `find`, `get_page_text`
-  - 입력 및 조작: `form_input` (React/Vue controlled input 호환), `computer` (`chrome.debugger` 신뢰 이벤트 + 스크린샷/영역 `zoom`), `upload_image`, `javascript_tool`
+  - 입력 및 조작: `form_input` (React/Vue controlled input 호환), `computer` (`chrome.debugger` 신뢰 이벤트 + 스크린샷/영역 `zoom`), `upload_image`, `javascript_tool`, `handle_dialog` (alert/confirm/prompt/beforeunload 대화상자 감지·처리)
   - 디버깅 & 기록: `read_console_messages`, `read_network_requests`, `gif_creator` (순수 JS GIF89a 인코더 내장), `shortcuts_list`
 - **권한 제어 & 시각적 표시기**:
-  - 조작 중인 탭 테두리 하이라이트 및 우측 하단 **`Antigravity active · Stop`** 즉시 중단 버튼(Shadow DOM).
+  - 조작 중인 탭 테두리 하이라이트 및 우측 하단 **`Antigravity active · Stop`** 즉시 중단 버튼(Shadow DOM). Stop을 누르면 사이드패널에서 **Resume**을 누를 때까지 에이전트의 모든 명령이 거부됩니다(웹페이지는 Stop만 가능하고 Resume은 불가).
   - Side Panel에서 **Ask(매 동작 승인) / Auto(탭 그룹 내 자동 승인) / Autonomous** 권한 모드 전환 및 사이트별 허용 지원.
 
 ---

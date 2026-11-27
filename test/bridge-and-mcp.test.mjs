@@ -93,7 +93,7 @@ test('Multi-client BridgeHub + Native Messaging Host + MCP Server end-to-end too
     assert.equal(initRes.result.protocolVersion, '2025-03-26');
 
     const toolsRes = await rpc1.request('tools/list');
-    assert.equal(toolsRes.result.tools.length, 16);
+    assert.equal(toolsRes.result.tools.length, 17);
 
     // 2. Calling a browser tool before extension connects yields a clean MCP tool error
     const disconnRes = await rpc1.request('tools/call', {
@@ -105,6 +105,8 @@ test('Multi-client BridgeHub + Native Messaging Host + MCP Server end-to-end too
 
     // 3. Connect simulated Chrome Extension through Native Messaging Host
     const seenByExtension = [];
+    const uploadChunks = {};
+    let maxChunksSeen = 0;
     const extChannel = attachNativeStream(hostToExt, extToHost, {
       onMessage: (msg) => {
         if (msg.type !== 'command') return;
@@ -135,10 +137,17 @@ test('Multi-client BridgeHub + Native Messaging Host + MCP Server end-to-end too
               viewportHeight: 800,
             },
           });
+        } else if (msg.method === 'upload_chunk') {
+          // Chrome rejects host->extension messages over 1 MB: every chunk must fit
+          assert.ok(Buffer.byteLength(JSON.stringify(msg)) < 1024 * 1024);
+          (uploadChunks[msg.params.uploadId] ??= []).push(msg.params.data);
+          maxChunksSeen = Math.max(maxChunksSeen, msg.params.total);
+          extChannel.send({ id: msg.id, result: { received: msg.params.index + 1 } });
         } else if (msg.method === 'upload_image') {
+          const data = uploadChunks[msg.params.uploadId].join('');
           extChannel.send({
             id: msg.id,
-            result: { uploaded: true, fileName: msg.params.fileName, bytes: Buffer.from(msg.params.base64Data, 'base64').length },
+            result: { uploaded: true, fileName: msg.params.fileName, bytes: Buffer.from(data, 'base64').length },
           });
         } else if (msg.method === 'gif_creator' && msg.params.action === 'export') {
           extChannel.send({
@@ -193,6 +202,8 @@ test('Multi-client BridgeHub + Native Messaging Host + MCP Server end-to-end too
     fs.mkdirSync(projectDir);
     const projectIcon = path.join(projectDir, 'icon16.png');
     fs.copyFileSync(iconPngPath, projectIcon);
+    const bigFile = path.join(projectDir, 'big.bin');
+    fs.writeFileSync(bigFile, Buffer.alloc(1_500_000, 7)); // > 1 MB native messaging cap
     const outGifPath = path.join(projectDir, 'demo.gif');
     const prevRoots = process.env.AGY_CHROME_UPLOAD_ROOTS;
     process.env.AGY_CHROME_UPLOAD_ROOTS = projectDir;
@@ -204,6 +215,13 @@ test('Multi-client BridgeHub + Native Messaging Host + MCP Server end-to-end too
         name: 'upload_image',
         arguments: { tabId: 101, ref: 'ref_9', filePath: projectIcon },
       });
+      const bigRes = await rpc2.request('tools/call', {
+        name: 'upload_image',
+        arguments: { tabId: 101, ref: 'ref_9', filePath: bigFile },
+      });
+      assert.equal(bigRes.result.isError, false, bigRes.result.content[0].text);
+      assert.match(bigRes.result.content[0].text, /"bytes": 1500000/);
+      assert.ok(maxChunksSeen >= 4);
       outsideGif = await rpc1.request('tools/call', {
         name: 'gif_creator',
         arguments: { tabId: 101, action: 'export', outputPath: path.join(tmpDir, 'demo.gif') },

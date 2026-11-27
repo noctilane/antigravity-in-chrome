@@ -64,6 +64,8 @@ function httpJsonRequest({
   });
 }
 
+const CONNECT_FAILURE_CODES = new Set(['ECONNREFUSED', 'ENOENT', 'EADDRNOTAVAIL', 'EHOSTUNREACH']);
+
 export class BridgeClient {
   constructor(options = {}) {
     const defaults = getDefaultBridgePaths();
@@ -161,7 +163,10 @@ export class BridgeClient {
         body: { method, params, timeoutMs, waitForExtensionMs: this.waitForExtensionMs },
         timeoutMs: timeoutMs + 5000,
       });
-    } catch {
+    } catch (err) {
+      // Only retry when the hub was unreachable (the command was never delivered). A timeout
+      // or a reset after sending may mean it already ran: resending could click/submit twice.
+      if (!CONNECT_FAILURE_CODES.has(err.code)) throw err;
       // Remote hub died; promote ourselves to hub owner and retry once
       this._remoteState = null;
       await this.ensureHub();

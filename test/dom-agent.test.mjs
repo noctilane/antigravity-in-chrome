@@ -223,6 +223,63 @@ test('DOM agent readPage, findElements, getPageText, formInput, and uploadFile w
   assert.equal(emailInput.value, 'alice@example.com.kr');
 });
 
+test('DOM agent: deep SPA nesting, framework-safe checkbox/contenteditable input, serializable locate', () => {
+  // 30 layout wrappers around a button: wrappers must not eat the depth budget
+  let inner = new MiniElement('button', {}, ['Deep Action']);
+  for (let i = 0; i < 30; i++) inner = new MiniElement('div', {}, [inner]);
+  const check = new MiniElement('input', { type: 'checkbox', 'aria-label': 'Subscribe' });
+  const clicks = [];
+  check.click = () => {
+    clicks.push('click');
+    check.checked = !check.checked; // browsers toggle and fire click/input/change themselves
+  };
+  const editor = new MiniElement('div', { contenteditable: 'true', 'aria-label': 'Editor' }, ['old']);
+  const nav = new MiniElement('nav', { 'aria-label': 'Primary' }, [new MiniElement('button', {}, ['Nested Item'])]);
+  const body = new MiniElement('body', {}, [inner, check, editor, nav]);
+  const execCalls = [];
+  const doc = {
+    title: 'SPA',
+    location: { href: 'https://spa.example.com' },
+    body,
+    documentElement: body,
+    defaultView: { Event, getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }) },
+    getElementById: () => null,
+    querySelector: (s) => body.querySelector(s),
+    querySelectorAll: (s) => body.querySelectorAll(s),
+    createRange: () => ({ selectNodeContents() {} }),
+    getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+    execCommand: (cmd, _ui, value) => {
+      execCalls.push([cmd, value]);
+      editor.textContent = value;
+      return true;
+    },
+  };
+  const agent = globalThis.__agyCreateDomAgent(doc);
+
+  const page = agent.readPage({});
+  assert.match(page.tree, /button "Deep Action"/);
+
+  const checkRef = agent.findElements({ query: 'Subscribe' }).matches[0].ref;
+  agent.formInput({ ref: checkRef, value: true });
+  assert.deepEqual([check.checked, clicks.length, check.events.length], [true, 1, 0]); // no duplicate synthetic events
+  agent.formInput({ ref: checkRef, value: true }); // already checked -> no toggle back
+  assert.equal(clicks.length, 1);
+
+  const editorRef = agent.findElements({ query: 'Editor' }).matches[0].ref;
+  agent.formInput({ ref: editorRef, value: 'Hello **world**' });
+  assert.deepEqual(execCalls, [['insertText', 'Hello **world**']]);
+
+  const point = agent.locatePoint({ ref: checkRef });
+  assert.deepEqual(Object.keys(point).sort(), ['found', 'rect', 'x', 'y']);
+  assert.doesNotThrow(() => structuredClone(point));
+
+  // Emitted-depth limit is reported instead of silently dropping content
+  assert.match(page.tree, /navigation "Primary"\n  \[ref_\d+\] button "Nested Item"/);
+  const nested = agent.readPage({ depth: 0 });
+  assert.doesNotMatch(nested.tree, /Nested Item/);
+  assert.match(nested.tree, /deeper elements omitted at depth 0/);
+});
+
 test('Page monitors capture and filter console errors and fetch requests with ring buffer clear', async () => {
   const listeners = {};
   class FakeXHR {

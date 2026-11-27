@@ -178,6 +178,7 @@ export class PermissionController {
     if (method === 'computer') return `${params.action}${params.ref ? ` on ${params.ref}` : ''}`;
     if (method === 'form_input') return `Fill ${params.ref}`;
     if (method === 'javascript_tool') return 'Execute JavaScript in page';
+    if (method === 'handle_dialog') return `${params.action === 'accept' ? 'Accept' : 'Dismiss'} page dialog`;
     if (method === 'upload_image') return `Upload ${params.fileName || 'file'}`;
     return method;
   }

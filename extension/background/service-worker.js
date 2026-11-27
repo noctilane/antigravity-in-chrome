@@ -5,7 +5,7 @@ import {
   isValidPairingKey,
   randomNonce,
 } from './bridge-auth.js';
-import { CdpInputController, parseModifierMask } from './cdp-input.js';
+import { CdpInputController, DialogOpenedError, parseModifierMask } from './cdp-input.js';
 import { CdpMonitor } from './cdp-monitor.js';
 import { PermissionController } from './permissions.js';
 import { TabGroupManager } from './tab-manager.js';
@@ -15,20 +15,64 @@ const DEFAULT_WS_PORT = 47321;
 const KEEPALIVE_ALARM = 'agy-bridge-keepalive';
 const CONNECT_TIMEOUT_MS = 10_000;
 const WS_AUTH_TIMEOUT_MS = 5_000;
+const CONTENT_SCRIPT_TIMEOUT_MS = 20_000;
+const MAX_UPLOAD_CHARS = 70 * 1024 * 1024; // ~50 MB file as base64
+const UPLOAD_TTL_MS = 120_000;
+const MAX_GIF_SESSION_CHARS = 24 * 1024 * 1024; // export must fit the host's 32 MB frame limit
+const JAVASCRIPT_TOOL_TIMEOUT_MS = 75_000; // stays under the hub's 90s request timeout
 
-export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {} } = {}) {
+const TIMED_OUT = Symbol('timed-out');
+const POINTER_ACTIONS = new Set(['left_click', 'right_click', 'middle_click', 'double_click', 'triple_click', 'hover']);
+// `computer` is excluded: raw CDP input (keys, coordinate clicks) works even where scripts cannot run.
+const DOM_AGENT_METHODS = new Set(['read_page', 'find', 'get_page_text', 'form_input', 'upload_image']);
+
+export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, imageScaler } = {}) {
   const connectTimeoutMs = timeouts.connectMs ?? CONNECT_TIMEOUT_MS;
   const wsAuthTimeoutMs = timeouts.wsAuthMs ?? WS_AUTH_TIMEOUT_MS;
+  const contentScriptTimeoutMs = timeouts.contentScriptMs ?? CONTENT_SCRIPT_TIMEOUT_MS;
   const chrome = chromeApi;
   const storage = chrome.storage?.local;
+  // Stop must survive MV3 service-worker restarts (session storage outlives the worker
+  // but not the browser session); fall back to local where session is unavailable.
+  const latchStorage = chrome.storage?.session ?? storage;
 
   const activityLog = [];
-  const gifSessions = new Map(); // tabId -> { recording: boolean, frames: Array }
+  const gifSessions = new Map(); // tabId -> { recording, frames, chars, droppedFrames }
+  const uploads = new Map(); // uploadId -> { chunks, total, chars, createdAt }
+
+  function storeUploadChunk({ uploadId, index, total, data }) {
+    for (const [id, u] of uploads) if (Date.now() - u.createdAt > UPLOAD_TTL_MS) uploads.delete(id);
+    if (typeof uploadId !== 'string' || typeof data !== 'string' || !Number.isInteger(index) || !Number.isInteger(total)) {
+      throw new Error('Invalid upload chunk');
+    }
+    let u = uploads.get(uploadId);
+    if (!u) {
+      if (uploads.size >= 4) throw new Error('Too many concurrent uploads');
+      u = { chunks: new Array(total), total, chars: 0, createdAt: Date.now() };
+      uploads.set(uploadId, u);
+    }
+    if (total !== u.total || index < 0 || index >= total) throw new Error('Upload chunk out of range');
+    u.chars += data.length - (u.chunks[index]?.length ?? 0);
+    if (u.chars > MAX_UPLOAD_CHARS) {
+      uploads.delete(uploadId);
+      throw new Error('Upload too large');
+    }
+    u.chunks[index] = data;
+    return { received: index + 1, total };
+  }
+
+  function takeUpload(uploadId) {
+    const u = uploads.get(uploadId);
+    uploads.delete(uploadId);
+    if (!u || u.chunks.some((c) => typeof c !== 'string')) throw new Error(`Upload ${uploadId} is incomplete or expired`);
+    return u.chunks.join('');
+  }
   let shortcuts = [];
   let wsPort = DEFAULT_WS_PORT;
   let nativePort = null;
   let wsSocket = null;
   let wsAuthenticated = false;
+  let stoppedByUser = false; // latched by Stop until the user clicks Resume
   let pairingKey = null; // shared secret for the WebSocket fallback (see `npm run pairing-key`)
   // 'connecting-native' | 'connected-native' | 'authenticating-ws' | 'connected-ws' | 'disconnected'
   let connectionStatus = 'disconnected';
@@ -42,7 +86,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {} } =
 
   const permissions = new PermissionController({ storage, onStateChange: broadcastState });
   const tabManager = new TabGroupManager({ chromeApi: chrome });
-  const cdpInput = new CdpInputController({ chromeApi: chrome });
+  const cdpInput = new CdpInputController({ chromeApi: chrome, imageScaler });
   const cdpMonitor = new CdpMonitor({ chromeApi: chrome, cdpInput });
 
   // channelTamperProof describes the *capture path* only. Log text and URLs are always
@@ -128,6 +172,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {} } =
       connectionStatus,
       wsPort,
       pairingConfigured: Boolean(pairingKey),
+      stoppedByUser,
       permissionMode: permissions.mode,
       allowedDomains: [...permissions.allowedDomains],
       pendingApprovals: permissions.listPending(),
@@ -136,16 +181,61 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {} } =
     };
   }
 
-  async function execInContent(tabId, func, args = [], world = 'ISOLATED') {
-    const results = await chrome.scripting.executeScript({
-      target: { tabId },
-      world,
-      func,
-      args,
+  function dialogBlockedError(dialog) {
+    const err = new Error(
+      `Tab is blocked by a JavaScript ${dialog.type} dialog: "${dialog.message}". ` +
+        'Call handle_dialog with action "accept" or "dismiss" to continue.',
+    );
+    err.dialog = dialog;
+    return err;
+  }
+
+  // A page showing alert()/confirm() never runs injected scripts until the dialog closes,
+  // so fail fast (with the dialog's text when the debugger can see it) instead of hanging.
+  async function execInContent(tabId, func, args = [], world = 'ISOLATED', { timeoutMs = contentScriptTimeoutMs } = {}) {
+    const known = cdpInput.getDialog(tabId);
+    if (known) throw dialogBlockedError(known);
+
+    let timer;
+    const timedOut = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(TIMED_OUT), timeoutMs);
     });
-    const first = results?.[0];
-    if (!first) throw new Error(`Failed to execute content script in tab ${tabId}`);
-    return first.result;
+    try {
+      const results = await Promise.race([chrome.scripting.executeScript({ target: { tabId }, world, func, args }), timedOut]);
+      if (results === TIMED_OUT) {
+        const dialog = await cdpInput.probeDialog(tabId).catch(() => null);
+        if (dialog) throw dialogBlockedError(dialog);
+        throw new Error(
+          `Page in tab ${tabId} did not respond within ${timeoutMs}ms (busy, or blocked by a dialog: try handle_dialog).`,
+        );
+      }
+      const first = results?.[0];
+      if (!first) throw new Error(`Failed to execute content script in tab ${tabId}`);
+      return first.result;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // Tabs opened before the extension was installed/reloaded have no content scripts yet.
+  async function ensureDomAgent(tabId) {
+    const present = await execInContent(tabId, () => Boolean(globalThis.__agyDomAgent));
+    if (present) return;
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['content/dom-agent.js', 'content/overlay.js'],
+    });
+  }
+
+  async function getCssViewport(tabId) {
+    const vp = await execInContent(
+      tabId,
+      () => ({ width: globalThis.innerWidth, height: globalThis.innerHeight }),
+      [],
+      'ISOLATED',
+      { timeoutMs: 1500 },
+    );
+    return vp?.width > 0 && vp?.height > 0 ? vp : null;
   }
 
   async function notifyOverlay(tabId, label) {
@@ -160,9 +250,13 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {} } =
     const session = gifSessions.get(tabId);
     if (!session?.recording) return;
     try {
-      const shot = await cdpInput.captureScreenshot(tabId);
-      if (session.frames.length < 60) {
+      const shot = await cdpInput.captureScreenshot(tabId, { getCssViewport: () => getCssViewport(tabId) });
+      const chars = shot.base64Data.length;
+      if (session.frames.length < 60 && (session.chars ?? 0) + chars <= MAX_GIF_SESSION_CHARS) {
         session.frames.push({ pngBase64: shot.base64Data, delayMs: 600 });
+        session.chars = (session.chars ?? 0) + chars;
+      } else {
+        session.droppedFrames = (session.droppedFrames ?? 0) + 1;
       }
     } catch {
       // ignore frame capture errors during navigation transitions
@@ -174,20 +268,33 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {} } =
       params;
 
     if (action === 'screenshot' || action === 'zoom') {
-      return cdpInput.captureScreenshot(tabId, { region: action === 'zoom' ? region : undefined });
+      return cdpInput.captureScreenshot(tabId, {
+        region: action === 'zoom' ? region : undefined,
+        getCssViewport: () => getCssViewport(tabId),
+      });
     }
 
     let x = coordinate?.[0];
     let y = coordinate?.[1];
-    if (ref || x === undefined || y === undefined) {
+    if (ref) {
+      await ensureDomAgent(tabId);
       const located = await execInContent(
         tabId,
-        (p) => globalThis.__agyDomAgent?.locateTarget(p),
+        (p) => globalThis.__agyDomAgent?.locatePoint(p),
         [{ ref, coordinate }],
       );
       if (located) {
         x = located.x;
         y = located.y;
+      }
+    } else if ((x === undefined || y === undefined) && POINTER_ACTIONS.has(action)) {
+      throw new Error(`computer action "${action}" needs a ref or a coordinate`);
+    } else if ((x === undefined || y === undefined) && action === 'scroll') {
+      // Default to the viewport centre rather than the (0,0) corner
+      const vp = await getCssViewport(tabId).catch(() => null);
+      if (vp) {
+        x = Math.round(vp.width / 2);
+        y = Math.round(vp.height / 2);
       }
     }
 
@@ -217,8 +324,16 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {} } =
       }
       if (action === 'type') return await cdpInput.typeText(tabId, text || '');
       if (action === 'key') return await cdpInput.pressKey(tabId, text || 'Enter', modifiers);
-    } catch {
+    } catch (err) {
+      if (err instanceof DialogOpenedError) {
+        return {
+          action,
+          dialogOpened: err.dialog,
+          note: 'The action opened a JavaScript dialog. Call handle_dialog to accept or dismiss it.',
+        };
+      }
       // Fallback to content-script synthetic action if debugger attachment is restricted
+      await ensureDomAgent(tabId);
       return execInContent(tabId, (p) => globalThis.__agyDomAgent?.syntheticDomAction(p), [params]);
     }
 
@@ -226,6 +341,13 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {} } =
   }
 
   async function dispatchCommand(method, params = {}) {
+    // Transport-level staging for upload_image: no page access, so no permission prompt per chunk.
+    if (stoppedByUser) {
+      throw new Error(
+        'Stopped by the user in Chrome. Do not retry: ask the user how to proceed (they can click Resume in the Antigravity side panel).',
+      );
+    }
+    if (method === 'upload_chunk') return storeUploadChunk(params);
     const started = Date.now();
     try {
       let tabUrl = '';
@@ -236,6 +358,10 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {} } =
 
       await permissions.check({ method, params, tabUrl });
 
+      if (DOM_AGENT_METHODS.has(method)) {
+        await ensureDomAgent(params.tabId);
+      }
+
       if (params.tabId !== undefined && method !== 'tabs_close') {
         void notifyOverlay(params.tabId, `Antigravity · ${method}`);
       }
@@ -244,6 +370,19 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {} } =
       switch (method) {
         case 'tabs_context':
           result = await tabManager.getContext(params);
+          for (const t of result.tabs) {
+            const dialog = cdpInput.getDialog(t.tabId);
+            if (dialog) t.pendingDialog = dialog;
+          }
+          break;
+        case 'handle_dialog':
+          if (!['accept', 'dismiss'].includes(params.action)) {
+            throw new Error('handle_dialog action must be "accept" or "dismiss"');
+          }
+          result = await cdpInput.handleDialog(params.tabId, {
+            accept: params.action === 'accept',
+            promptText: params.promptText,
+          });
           break;
         case 'tabs_create':
           result = await tabManager.createTab(params);
@@ -290,6 +429,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {} } =
             },
             [params.text],
             'MAIN',
+            { timeoutMs: JAVASCRIPT_TOOL_TIMEOUT_MS },
           );
           await maybeRecordGifFrame(params.tabId);
           break;
@@ -299,10 +439,13 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {} } =
         case 'read_network_requests':
           result = await readMonitored('network', params);
           break;
-        case 'upload_image':
-          result = await execInContent(params.tabId, (p) => globalThis.__agyDomAgent.uploadFile(p), [params]);
+        case 'upload_image': {
+          const { uploadId, ...rest } = params;
+          const payload = uploadId ? { ...rest, base64Data: takeUpload(uploadId) } : rest;
+          result = await execInContent(params.tabId, (p) => globalThis.__agyDomAgent.uploadFile(p), [payload]);
           await maybeRecordGifFrame(params.tabId);
           break;
+        }
         case 'gif_creator': {
           const { tabId, action } = params;
           if (action === 'start_recording') {
@@ -322,7 +465,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {} } =
             result = { recording: false, frameCount: s?.frames.length ?? 0 };
           } else if (action === 'export') {
             const s = gifSessions.get(tabId);
-            result = { frames: s?.frames ?? [] };
+            result = { frames: s?.frames ?? [], droppedFrames: s?.droppedFrames ?? 0 };
           } else if (action === 'clear') {
             gifSessions.delete(tabId);
             result = { cleared: true };
@@ -544,7 +687,16 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {} } =
     }
   }
 
+  function resume() {
+    stoppedByUser = false;
+    void latchStorage?.set?.({ stoppedByUser: false });
+    logActivity({ method: 'resume', tabId: null, status: 'ok', durationMs: 0 });
+  }
+
   async function emergencyStop() {
+    stoppedByUser = true;
+    await latchStorage?.set?.({ stoppedByUser: true });
+    uploads.clear();
     permissions.rejectAll('Stopped by user');
     cdpMonitor.stopAll();
     await cdpInput.detachAll();
@@ -557,6 +709,8 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {} } =
 
   async function init() {
     await permissions.load();
+    const latch = (await latchStorage?.get?.(['stoppedByUser'])) || {};
+    if (latch.stoppedByUser === true) stoppedByUser = true;
     const stored = (await storage?.get?.(['wsPort', 'shortcuts', 'pairingKey'])) || {};
     if (stored.wsPort) wsPort = Number(stored.wsPort);
     if (isValidPairingKey(stored.pairingKey)) pairingKey = stored.pairingKey;
@@ -646,6 +800,9 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {} } =
           case 'agy:user-stop':
             await emergencyStop();
             return { ok: true };
+          case 'agy:resume':
+            resume();
+            return { ok: true };
           default:
             return null;
         }
@@ -664,6 +821,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {} } =
     init,
     dispatchCommand,
     emergencyStop,
+    resume,
     permissions,
     tabManager,
     cdpInput,

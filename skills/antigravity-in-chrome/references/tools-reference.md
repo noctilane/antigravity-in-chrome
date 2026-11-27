@@ -8,12 +8,13 @@ All tools are exposed by the `antigravity_in_chrome` MCP server.
 | `tabs_create` | No | `url?`, `active?` | Create a new tab inside the `Antigravity` tab group. |
 | `tabs_close` | No | `tabId`, `detachOnly?` | Close a managed tab or ungroup (`detachOnly: true`) without closing. |
 | `navigate` | No | `tabId`, `url` | Load an `http(s)` URL, or `"back"`, `"forward"`, `"reload"`. |
-| `read_page` | Yes | `tabId`, `filter?`, `depth?`, `ref_id?`, `max_chars?` | Return semantic/accessibility tree with `ref_1`, `ref_2`, ... identifiers. |
+| `read_page` | Yes | `tabId`, `filter?`, `depth?`, `ref_id?`, `max_chars?` | Return semantic/accessibility tree with `ref_1`, `ref_2`, ... identifiers. `depth` counts nesting of returned nodes (layout wrappers are skipped); an "omitted" marker means pass `ref_id` or a larger `depth`. |
 | `find` | Yes | `tabId`, `query` | Search elements by text, `aria-label`, `placeholder`, role, or CSS selector. |
 | `get_page_text` | Yes | `tabId`, `max_chars?` | Extract clean readable article/main text from the page. |
 | `form_input` | No | `tabId`, `ref`, `value` | Set input/textarea/select/checkbox/contenteditable values with React/Vue events. |
-| `computer` | Varies | `tabId`, `action`, `ref?`, `coordinate?`, `text?`, `region?` | Clicks, drag, hover, `type`, `key`, `scroll`, `wait`, `screenshot`, `zoom`. |
+| `computer` | Varies | `tabId`, `action`, `ref?`, `coordinate?`, `text?`, `region?` | Clicks, drag, hover, `type`, `key` (combos like `cmd+a` or sequences like `"Tab Tab Enter"`), `scroll`, `wait`, `screenshot`, `zoom`. Screenshots are in CSS pixels (`coordinateScale: 1`), so image coordinates can be clicked directly; otherwise divide by `coordinateScale`. Pointer actions need `ref` or `coordinate`. |
 | `javascript_tool` | No | `tabId`, `text` | Run async/sync JavaScript in the page's `MAIN` world. |
+| `handle_dialog` | No | `tabId`, `action` (`accept`/`dismiss`), `promptText?` | Accept or dismiss a blocking `alert`/`confirm`/`prompt`/`beforeunload` dialog. Other tools report it via `dialogOpened` (from `computer`), `pendingDialog` (from `tabs_context`), or a "blocked by a JavaScript dialog" error. |
 | `read_console_messages` | Yes | `tabId`, `pattern?`, `onlyErrors?`, `limit?`, `clear?` | Read console logs, uncaught errors, and unhandled rejections. Captured via the debugger on first use (`captureChannel: "cdp"`, `channelTamperProof: true`; earlier console history is replayed). Message text is always website-authored data. |
 | `read_network_requests` | Yes | `tabId`, `urlPattern?`, `limit?`, `clear?` | Inspect all network requests (document, script, fetch, XHR, ...) with status and timing, captured via the debugger. Requests sent before monitoring started appear under `pageReportedBeforeMonitoring` (`captureChannel: "page-hook"`, `channelTamperProof: false`). |
 | `resize_window` | No | `tabId`, `width`, `height` | Resize the browser window for responsive layout checks. |

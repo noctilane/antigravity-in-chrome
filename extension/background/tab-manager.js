@@ -112,16 +112,24 @@ export class TabGroupManager {
 
   async navigate({ tabId, url }) {
     await this.ensureManagedTab(tabId);
-    if (url === 'back') {
-      await this.chrome.tabs.goBack(tabId);
-    } else if (url === 'forward') {
-      await this.chrome.tabs.goForward(tabId);
-    } else if (url === 'reload') {
-      await this.chrome.tabs.reload(tabId);
-    } else {
-      await this.chrome.tabs.update(tabId, { url });
+    // Listen before triggering: right after tabs.update() the old page still reports
+    // status "complete", so checking afterwards would return before navigation starts.
+    const loaded = this.watchNavigation(tabId, 20_000);
+    try {
+      if (url === 'back') {
+        await this.chrome.tabs.goBack(tabId);
+      } else if (url === 'forward') {
+        await this.chrome.tabs.goForward(tabId);
+      } else if (url === 'reload') {
+        await this.chrome.tabs.reload(tabId);
+      } else {
+        await this.chrome.tabs.update(tabId, { url });
+      }
+    } catch (err) {
+      loaded.cancel();
+      throw err;
     }
-    await this.waitForLoad(tabId, 20_000);
+    await loaded;
     const updated = await this.chrome.tabs.get(tabId);
     return {
       tabId: updated.id,
@@ -138,6 +146,44 @@ export class TabGroupManager {
       height: Math.max(240, Math.round(height)),
     });
     return { tabId, windowId: tab.windowId, width, height };
+  }
+
+  /**
+   * Resolves once the tab finishes a load that started after this call (a "loading" or URL
+   * update followed by "complete"). Navigations that never start (same-document or no-op)
+   * resolve after `idleMs` if the tab is still complete; `timeoutMs` bounds slow pages.
+   */
+  watchNavigation(tabId, timeoutMs = 20_000, { idleMs = 1500 } = {}) {
+    const onUpdated = this.chrome.tabs.onUpdated;
+    if (!onUpdated) return Object.assign(Promise.resolve(), { cancel() {} });
+    let cancel;
+    const promise = new Promise((resolve) => {
+      let started = false;
+      const done = () => {
+        clearTimeout(timer);
+        clearTimeout(idleTimer);
+        onUpdated.removeListener(listener);
+        resolve();
+      };
+      const listener = (updatedId, info) => {
+        if (updatedId !== tabId) return;
+        if (info.status === 'loading' || info.url !== undefined) started = true;
+        if (started && info.status === 'complete') done();
+      };
+      const timer = setTimeout(done, timeoutMs);
+      // Same-document/no-op navigations may never send "complete": settle once the tab is
+      // complete with nothing pending (pendingUrl means a navigation has not committed yet).
+      const idleCheck = async () => {
+        const tab = await this.chrome.tabs.get(tabId).catch(() => null);
+        if (!tab || (tab.status === 'complete' && !tab.pendingUrl)) done();
+        else if (!started) idleTimer = setTimeout(idleCheck, idleMs);
+      };
+      let idleTimer = setTimeout(idleCheck, idleMs);
+      cancel = done;
+      onUpdated.addListener(listener);
+    });
+    promise.cancel = () => cancel?.();
+    return promise;
   }
 
   async waitForLoad(tabId, timeoutMs = 15_000) {

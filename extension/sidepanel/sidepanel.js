@@ -27,6 +27,7 @@ const els = {
 };
 
 let currentShortcuts = [];
+let stoppedByUser = false;
 
 function sendBg(msg) {
   return new Promise((resolve) => {
@@ -49,6 +50,12 @@ function render(state, context) {
   els.connBadge.className = `badge ${connected ? 'badge-ok' : 'badge-off'}`;
 
   els.wsPort.value = state.wsPort || 47321;
+  els.stopBtn.textContent = state.stoppedByUser ? 'Resume' : 'Stop';
+  els.stopBtn.className = `btn ${state.stoppedByUser ? 'btn-primary' : 'btn-danger'}`;
+  els.stopBtn.title = state.stoppedByUser
+    ? 'Agent commands are blocked. Click to let the agent continue.'
+    : 'Abort active agent actions and block further commands';
+  stoppedByUser = Boolean(state.stoppedByUser);
   els.pairingStatus.textContent = state.pairingConfigured
     ? 'WebSocket fallback paired. Only a local bridge holding this key can send commands.'
     : 'WebSocket fallback disabled until paired (Native Messaging works without pairing).';
@@ -169,7 +176,9 @@ els.attachTabBtn.addEventListener('click', async () => {
 });
 
 els.stopBtn.addEventListener('click', async () => {
-  await sendBg({ type: 'agy:user-stop' });
+  await sendBg({ type: stoppedByUser ? 'agy:resume' : 'agy:user-stop' });
+  await refresh();
+});
   await refresh();
 });
 
