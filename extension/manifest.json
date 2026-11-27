@@ -1,0 +1,53 @@
+{
+  "manifest_version": 3,
+  "name": "Antigravity in Chrome",
+  "version": "0.1.0",
+  "description": "Connects Google Antigravity to your live Chrome session with tab groups, accessibility refs, permissions, and side panel controls.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqgdxYtVn9QskOL+i1pZWcflnezEbFYGHH/7lEn0n88RxLrnmUdyVvWGcZ+fzIb7rX0SHqNLBGAy+e/oQsqOv8q8UWPUQ7nsEZNvdd0vIc6JKP+kfZfJEoojyW/xPZurD4XehgnWrQhJXc/7HhOG0eFjeiK+JAmviAtBmNAn9t/NxnOCuyNaW57FYMcSQKPnvs1X5xObbUZL8nz4ELPP5CXrq/Fvd1R3ubt+mnzDpHA7ERYVsf+shc95XHILsh+VRntF36s7tc9HLYeUQP69jJYjzPrIE3/oRztN4wmGFgLrhq18u6wNTjD8Adx+0/c4wg6dfeVL8C5Zu+eAyezq53QIDAQAB",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "Open Antigravity Side Panel",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "sidepanel/sidepanel.html"
+  },
+  "permissions": [
+    "tabs",
+    "tabGroups",
+    "scripting",
+    "debugger",
+    "activeTab",
+    "storage",
+    "alarms",
+    "sidePanel",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background/service-worker.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content/page-monitors.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content/dom-agent.js", "content/overlay.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
