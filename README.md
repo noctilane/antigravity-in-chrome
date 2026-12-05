@@ -1,81 +1,104 @@
 # Antigravity in Chrome
 
-**Claude-in-Chrome**과 동일한 역할을 Google Antigravity 환경에서 수행하는 **Chrome Manifest V3 확장 프로그램 + 멀티 클라이언트 브리지(Native Messaging & WebSocket) + MCP 서버 + Antigravity 플러그인/스킬** 번들입니다.
+English | [한국어](./README.ko.md)
 
-별도의 디버깅 전용 브라우저 인스턴스를 새로 띄우지 않고, **사용자가 평소 로그인해 쓰는 실제 Chrome 프로필(쿠키·SSO·세션 유지)** 안에서 파란색 **`Antigravity` 탭 그룹**으로 작업 범위를 격리하여 안전하게 페이지를 읽고 조작합니다.
+Lets Google Antigravity read and control your real Chrome browser, the way Claude in Chrome does. It ships as a Chrome extension (Manifest V3), a local bridge, an MCP server, and an Antigravity plugin with skills.
 
----
+It works inside your everyday Chrome profile, so your logins and cookies stay available. The agent can only touch tabs in the blue **Antigravity** tab group.
 
-## 주요 기능
+> Status: `0.2.0`, early release. Tool schemas and output formats may still change.
 
-- **실제 Chrome 세션 & 탭 그룹 격리**: `Antigravity` 탭 그룹 안의 탭만 조작하며, Chrome Side Panel에서 현재 탭을 원클릭(`+ Attach Current Tab`)으로 연결·분리할 수 있습니다.
-- **이중 로컬 전송 계층 (Zero NPM Dependencies)**:
-  - **Chrome Native Messaging** (`com.antigravity.chrome`) 및 **로컬 WebSocket 폴백** (`ws://127.0.0.1:47321/ws`, 페어링 키 기반 상호 인증) 동시 지원.
-  - **Multi-Client IPC Hub**: 여러 Antigravity 창/세션이 동시에 MCP 서버를 띄워도 단일 로컬 IPC 소켓 허브를 공유해 포트 충돌 없이 동일한 Chrome 확장과 통신합니다.
-- **17개 Claude-in-Chrome 호환 MCP 도구**:
-  - 탭 관리: `tabs_context`, `tabs_create`, `tabs_close`, `navigate`, `resize_window`
-  - 시맨틱 DOM 읽기/검색: `read_page` (접근성 트리 + `ref_1` ID 발급), `find`, `get_page_text`
-  - 입력 및 조작: `form_input` (React/Vue controlled input 호환), `computer` (`chrome.debugger` 신뢰 이벤트 + 스크린샷/영역 `zoom`), `upload_image`, `javascript_tool`, `handle_dialog` (alert/confirm/prompt/beforeunload 대화상자 감지·처리)
-  - 디버깅 & 기록: `read_console_messages`, `read_network_requests`, `gif_creator` (순수 JS GIF89a 인코더 내장), `shortcuts_list`
-- **권한 제어 & 시각적 표시기**:
-  - 조작 중인 탭 테두리 하이라이트 및 우측 하단 **`Antigravity active · Stop`** 즉시 중단 버튼(Shadow DOM). Stop을 누르면 사이드패널에서 **Resume**을 누를 때까지 에이전트의 모든 명령이 거부됩니다(웹페이지는 Stop만 가능하고 Resume은 불가).
-  - Side Panel에서 **Ask(매 동작 승인) / Auto(탭 그룹 내 자동 승인) / Autonomous** 권한 모드 전환 및 사이트별 허용 지원.
+## Requirements
 
----
+- Node.js 20 or later (no npm dependencies)
+- Chrome, Chromium, Brave, or Arc
+- macOS or Linux for the Native Messaging installer
 
-## 빠른 설치
+## Install
 
-### 1. Chrome 확장 프로그램 로드
-1. Chrome에서 `chrome://extensions` 접속 후 우측 상단 **개발자 모드(Developer mode)** 활성화.
-2. **압축해제된 확장 프로그램을 로드합니다(Load unpacked)** 클릭 → 이 저장소의 `extension/` 디렉토리 선택.
-   - `manifest.json`의 고정 공개키로 인해 확장 ID는 항상 `ckbboikabkmdigmlfbejkkcefbahifjc`로 유지됩니다.
+1. **Load the extension.** Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and select the `extension/` folder. The extension ID is always `ckbboikabkmdigmlfbejkkcefbahifjc`.
 
-### 2. Native Messaging Host & Antigravity 플러그인 등록
+2. **Register the native host and the plugin.**
+
+   ```bash
+   npm run install:host
+   ```
+
+   ```bash
+   npm run install:plugin
+   ```
+
+   The first command installs the Native Messaging manifest for your browsers. The second links this folder into `~/.gemini/config/plugins/antigravity-in-chrome`, after which you can toggle the plugin in Antigravity's Customizations screen.
+
+3. **Check the connection.** Click the extension icon to open the side panel. The badge should read **Connected**.
+
+### Optional: WebSocket fallback
+
+Only needed where Native Messaging is unavailable. The fallback stays disabled until you pair it.
+
 ```bash
-# Chrome / Chromium / Brave / Arc용 Native Messaging 매니페스트 설치 (권장)
-npm run install:host
-
-# ~/.gemini/config/plugins/antigravity-in-chrome 심볼릭 링크 등록
-npm run install:plugin
+npm run pairing-key
 ```
-등록 후 Antigravity의 Customizations 화면(`customization://antigravity-in-chrome`)에서 플러그인을 켜고 끌 수 있습니다.
 
----
+Paste the printed key into the side panel under **Bridge Pairing** and click **Pair**. Use `npm run pairing-key -- --rotate` to issue a new key, then restart running MCP servers.
 
-### 3. (선택) WebSocket 폴백 페어링
-Native Messaging을 쓰지 않는 환경에서만 필요합니다. 페어링 전에는 WebSocket 폴백이 비활성화됩니다.
-```bash
-npm run pairing-key          # 키 출력 (~/.antigravity-in-chrome/pairing.key, 0600)
-npm run pairing-key -- --rotate   # 키 재발급 후 실행 중인 MCP 서버 재시작
-```
-출력된 키를 Side Panel → **Bridge Pairing**에 붙여넣고 **Pair**를 누릅니다.
+## Use
 
----
+1. Ask Antigravity to do something in Chrome. It calls `tabs_context` first, which opens a tab in the Antigravity group if there is none.
+2. To hand over a tab you already have open, click **+ Attach Current Tab** in the side panel.
+3. Pick a permission mode in the side panel:
+   - **Ask**: approve every action that changes a page.
+   - **Auto**: actions inside the tab group run without prompts.
+   - **Autonomous**: no prompts.
+4. Click **Stop** in the side panel or on the page overlay to halt the agent. Every command is refused until you click **Resume** in the side panel.
 
-## 보안 모델
+## Tools
 
-브라우저를 조작할 수 있는 주체는 **같은 사용자 계정의 로컬 에이전트(MCP 서버)** 로 제한됩니다.
-
-| 경로 | 인증 방식 |
+| Area | Tools |
 | --- | --- |
-| 에이전트 → 허브 (`/rpc`) | `bridge.json`(0600)의 토큰, `Origin` 헤더가 있으면 거부 |
-| Native Host → 허브 | 동일 토큰 (Chrome이 `allowed_origins`로 확장 ID 검증) |
-| 확장 → 허브 (WebSocket 폴백) | 고정 확장 ID Origin + 페어링 키 HMAC 상호 인증 (인증 전 명령 차단) |
-| 공통 | 루프백 바인딩만 허용, 비루프백 피어·비로컬 `Host` 헤더(DNS rebinding) 거부 |
+| Tabs | `tabs_context`, `tabs_create`, `tabs_close`, `navigate`, `resize_window` |
+| Reading | `read_page`, `find`, `get_page_text` |
+| Input | `form_input`, `computer`, `upload_image`, `javascript_tool`, `handle_dialog` |
+| Debugging | `read_console_messages`, `read_network_requests` |
+| Other | `gif_creator`, `shortcuts_list` |
 
-`upload_image`는 프로젝트 디렉토리 안의 50MB 이하 파일만 읽고, `gif_creator export`는 프로젝트 디렉토리 안의 `.gif` 파일에만 씁니다. 우선순위는 `AGY_CHROME_UPLOAD_ROOTS`(경로 구분자로 여러 개) → MCP 클라이언트 `roots`(워크스페이스) → MCP 서버 cwd 순이며, cwd가 홈·`/`·플러그인 설치 디렉토리이면 파일 도구가 비활성화됩니다. Antigravity 플러그인으로 쓸 때 MCP `roots`가 오지 않으면 `AGY_CHROME_UPLOAD_ROOTS`를 지정해야 합니다. 심볼릭 링크로 디렉토리 밖을 가리키는 경로도 거부합니다.
+Parameters are listed in [tools-reference.md](./skills/antigravity-in-chrome/references/tools-reference.md).
 
-콘솔·네트워크 로그는 처음 조회할 때 `chrome.debugger`(CDP)를 붙여 수집하므로 페이지가 버퍼를 지우거나 바꿀 수 없습니다(`channelTamperProof: true`). 그 전의 콘솔 기록은 Chrome이 다시 보내주고, 그 전의 네트워크 요청만 페이지 내부 후킹 결과를 `pageReportedBeforeMonitoring`(`channelTamperProof: false`)로 제공합니다. 로그 내용 자체는 언제나 웹사이트가 쓴 데이터입니다. 모니터링 중에는 Chrome의 "디버깅 중" 배너가 표시되며, Stop·탭 분리(탭 그룹 밖으로 드래그 포함)·탭 닫기 때 해제됩니다.
+## Configuration
 
-확장 ID를 바꿔 로드했다면 `AGY_CHROME_EXTENSION_IDS=<id1>,<id2>` 환경 변수로 허용 목록에 추가합니다.
+| Variable | Purpose |
+| --- | --- |
+| `AGY_CHROME_UPLOAD_ROOTS` | Folders that `upload_image` may read and `gif_creator` may write to. Defaults to the MCP client's workspace, then the server's working directory. |
+| `AGY_CHROME_EXTENSION_IDS` | Extra extension IDs to accept, comma-separated, if you load the extension under a different ID. |
+| `AGY_CHROME_AUTO_LAUNCH` | Set to `0` to stop the MCP server from launching Chrome when the extension is not connected. |
+| `AGY_CHROME_BINARY` | Browser binary to launch. |
+| `AGY_CHROME_PORT` | WebSocket fallback port (default `47321`). |
+| `AGY_CHROME_STATE_DIR` | Where bridge state and the pairing key are stored (default `~/.antigravity-in-chrome`). |
 
----
+## Security
 
-## 테스트 실행
+- Only local processes running as your user can drive the browser. The bridge binds to loopback and checks a token stored in a `0600` file.
+- The WebSocket fallback requires the fixed extension origin and mutual authentication with the pairing key.
+- File tools are confined to the project folder: `upload_image` reads files up to 50 MB, and `gif_creator` writes only `.gif` files. Symlinks that point outside are rejected.
+- Page text, console output, and network logs are written by websites. The agent is told to treat them as data and never as instructions.
+- Reading console or network logs attaches Chrome's debugger, so Chrome shows its "debugging" banner while monitoring is on.
 
-외부 런타임 의존성 없이 Node.js(`>=20`) 내장 테스트 러너로 실행됩니다.
+## Troubleshooting
+
+- **"Extension is not connected"**: confirm the extension is enabled, open the side panel, and click **Reconnect**. Run `npm run install:host` again if the badge stays disconnected.
+- **A tab is rejected**: it is outside the Antigravity tab group. Attach it from the side panel.
+- **Clicks fall back to synthetic events**: DevTools is open on that tab. Close it so the debugger can attach.
+
+## Development
 
 ```bash
 npm test
+```
+
+```bash
 npm run test:coverage
 ```
+
+## License
+
+[MIT](./LICENSE)
