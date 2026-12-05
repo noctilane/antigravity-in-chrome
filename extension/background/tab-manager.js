@@ -2,9 +2,10 @@ const GROUP_TITLE = 'Antigravity';
 const GROUP_COLOR = 'blue';
 
 export class TabGroupManager {
-  constructor({ chromeApi }) {
+  constructor({ chromeApi, domPollTimeoutMs = 1500 }) {
     this.chrome = chromeApi;
     this._cachedGroupId = null;
+    this.domPollTimeoutMs = domPollTimeoutMs;
   }
 
   async findExistingGroupId() {
@@ -155,14 +156,30 @@ export class TabGroupManager {
    */
   async _isDomInteractive(tabId) {
     if (!this.chrome.scripting?.executeScript) return false;
+    let timer;
     try {
-      const [res] = await this.chrome.scripting.executeScript({
+      // injectImmediately: by default executeScript waits for document_idle, which a
+      // throttled background tab reaches many seconds late, so the poll itself would stall.
+      // The timeout keeps one stuck probe from blocking every later poll.
+      const probe = this.chrome.scripting.executeScript({
         target: { tabId },
+        injectImmediately: true,
         func: () => document.readyState,
       });
-      return res?.result === 'interactive' || res?.result === 'complete';
+      const timedOut = new Promise((resolve) => {
+        timer = setTimeout(() => resolve(null), this.domPollTimeoutMs);
+      });
+      const results = await Promise.race([probe, timedOut]);
+      if (!results) {
+        Promise.resolve(probe).catch(() => {});
+        return false;
+      }
+      const state = results[0]?.result;
+      return state === 'interactive' || state === 'complete';
     } catch {
       return false;
+    } finally {
+      clearTimeout(timer);
     }
   }
 

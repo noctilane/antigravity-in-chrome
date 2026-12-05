@@ -961,3 +961,37 @@ test('Captures and pointer input suspend the overlay; JS results and log entries
   assert.ok(overlayMsgs.includes('agy:overlay-suspend:false'));
   assert.equal(overlayMsgs.at(-1), 'agy:overlay-resume');
 });
+
+test('Background tab loads settle on DOM readiness even when "complete" never arrives and a probe hangs', async () => {
+  const mock = createMockChrome();
+  const origCreate = mock.api.tabs.create;
+  mock.api.tabs.create = async (opts) => {
+    const t = await origCreate(opts);
+    t.status = 'loading'; // throttled background tab: never reports "complete"
+    return t;
+  };
+  const probes = [];
+  mock.api.scripting.executeScript = (opts) => {
+    probes.push(opts);
+    // The first probe never returns (stalled renderer); later ones see the parsed DOM
+    return probes.length === 1 ? new Promise(() => {}) : Promise.resolve([{ result: 'interactive' }]);
+  };
+  const runtime = createExtensionRuntime({ chromeApi: mock.api });
+  await runtime.init();
+  runtime.tabManager.domPollTimeoutMs = 30;
+
+  const started = Date.now();
+  const created = await runtime.dispatchCommand('tabs_create', { url: 'https://github.com/trending', active: false });
+  const elapsed = Date.now() - started;
+
+  assert.ok(created.tabId);
+  assert.ok(elapsed < 3000, `background tab load took ${elapsed}ms`);
+  assert.ok(probes.length >= 2);
+  // Must not wait for document_idle, which throttled background tabs reach very late
+  assert.ok(probes.every((p) => p.injectImmediately === true));
+
+  // A probe that keeps reporting "loading" does not settle early
+  const tm = runtime.tabManager;
+  mock.api.scripting.executeScript = async () => [{ result: 'loading' }];
+  assert.equal(await tm._isDomInteractive(created.tabId), false);
+});
