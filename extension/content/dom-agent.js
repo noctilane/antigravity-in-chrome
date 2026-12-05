@@ -25,6 +25,21 @@
   const VALUE_TAGS = new Set(['input', 'textarea', 'select', 'option', 'progress', 'meter']);
   const WRAPPER_TAGS = new Set(['li', 'p', 'td', 'th', 'label']);
   const NOISE_ROLES = new Set(['presentation', 'none']);
+  // Controls whose accessible name already summarizes their content: text, cells and list
+  // items inside them are not listed again (nested controls still are).
+  const LEAF_CONTROL_TAGS = new Set(['a', 'button', 'summary']);
+  const LEAF_CONTROL_ROLES = new Set([
+    'button',
+    'link',
+    'option',
+    'menuitem',
+    'menuitemcheckbox',
+    'menuitemradio',
+    'tab',
+    'checkbox',
+    'radio',
+    'switch',
+  ]);
 
   function createAgentInstance(doc) {
     let nextRefCounter = 1;
@@ -335,7 +350,7 @@
 
       // `depth` limits nesting of *emitted* nodes. Layout wrappers (div soup in SPAs) do not
       // count, otherwise ordinary apps exceed the limit before reaching any content.
-      function visit(el, domDepth, indent) {
+      function visit(el, domDepth, indent, insideLeafControl = false) {
         if (truncated || domDepth > MAX_DOM_DEPTH || !el || el.nodeType !== 1) return;
         const tag = getTag(el);
         if (SKIP_TAGS.has(tag) || el.id === '__antigravity-chrome-overlay') return;
@@ -355,6 +370,7 @@
 
         let nextIndent = indent;
         let shouldEmit = filter === 'interactive' ? interactive : semantic;
+        if (insideLeafControl && !interactive) shouldEmit = false;
 
         const isLandmarkContainer = ['main', 'navigation', 'article', 'form'].includes(role);
 
@@ -419,12 +435,18 @@
           }
         }
 
+        // Only when this control's own line (with its name) was emitted; otherwise its
+        // content would vanish entirely.
+        const childrenInsideLeaf =
+          insideLeafControl ||
+          (interactive && nextIndent !== indent && (LEAF_CONTROL_TAGS.has(tag) || LEAF_CONTROL_ROLES.has(role)));
+
         // Leaf interactive elements like buttons/links don't need redundant child text lines unless containing controls
         for (const child of el.children || []) {
           if (interactive && !isInteractive(child, inferRole(child)) && (child.children?.length ?? 0) === 0) {
             continue;
           }
-          visit(child, domDepth + 1, nextIndent);
+          visit(child, domDepth + 1, nextIndent, childrenInsideLeaf);
         }
       }
 

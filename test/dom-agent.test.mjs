@@ -521,3 +521,49 @@ test('DOM agent strips redundant wrappers, li value="", no-op href="#", and empt
   const pageText = agent.getPageText();
   assert.doesNotMatch(pageText.text, /^-\s*$/m);
 });
+
+test('readPage does not repeat cells/list items inside a link or button, but keeps nested controls', () => {
+  const E = (tag, attrs, children) => new MiniElement(tag, attrs, children);
+  const calendar = E('a', { href: '/calendar' }, [
+    E('span', {}, ['2026년 12월 캘린더']),
+    E('table', {}, [
+      E('tr', {}, [E('th', {}, [E('span', {}, ['일'])]), E('th', {}, [E('span', {}, ['월'])])]),
+      E('tr', {}, [E('td', {}, [E('span', {}, ['30'])]), E('td', {}, [E('span', {}, ['31'])])]),
+    ]),
+  ]);
+  const weather = E('a', { href: '/weather' }, [
+    E('ul', {}, [E('li', {}, [E('em', {}, ['서울'])]), E('li', {}, [E('em', {}, ['맑음'])])]),
+  ]);
+  // A card-style link that wraps real controls must still expose them
+  const card = E('a', { href: '/item' }, [
+    E('p', {}, [E('b', {}, ['Item title'])]),
+    E('div', {}, [E('button', {}, ['Add to cart']), E('input', { type: 'text', 'aria-label': 'Quantity' })]),
+  ]);
+  // Not a leaf control: a focusable region keeps listing its content
+  const region = E('div', { tabindex: '0', 'aria-label': 'Feed' }, [E('p', {}, [E('i', {}, ['Region paragraph'])])]);
+  const outside = E('ul', {}, [E('li', {}, [E('em', {}, ['Outside item'])])]);
+  const body = E('body', {}, [calendar, weather, card, region, outside]);
+  const doc = {
+    title: 'Portal',
+    location: { href: 'https://portal.example.com' },
+    body,
+    documentElement: body,
+    defaultView: { getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }) },
+    getElementById: () => null,
+    querySelector: (s) => body.querySelector(s),
+    querySelectorAll: (s) => body.querySelectorAll(s),
+  };
+  const tree = globalThis.__agyCreateDomAgent(doc).readPage({}).tree;
+  const lines = tree.split('\n').map((l) => l.trim());
+
+  assert.ok(lines.some((l) => /^\[ref_\d+\] link "2026년 12월 캘린더 일 월 30 31"$/.test(l)), tree);
+  assert.ok(lines.some((l) => /^\[ref_\d+\] link "서울 맑음"$/.test(l)), tree);
+  assert.ok(!lines.some((l) => /^(th|td|li) "(일|월|30|31|서울|맑음)"$/.test(l)), tree);
+
+  assert.ok(lines.some((l) => /^\[ref_\d+\] button "Add to cart"$/.test(l)), tree);
+  assert.ok(lines.some((l) => /^\[ref_\d+\] textbox "Quantity"$/.test(l)), tree);
+  assert.ok(!lines.includes('p "Item title"'), tree);
+
+  assert.ok(lines.includes('p "Region paragraph"'), tree);
+  assert.ok(lines.includes('li "Outside item"'), tree);
+});
