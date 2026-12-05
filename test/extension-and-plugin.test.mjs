@@ -214,11 +214,11 @@ test('Extension MV3 runtime enforces tab-group isolation, permission approvals, 
   // 1. Ungrouped personal tab (#1) cannot be accessed until attached
   await assert.rejects(runtime.dispatchCommand('read_page', { tabId: 1 }), /not in the "Antigravity" tab group/);
 
-  // 2. tabs_context(createIfEmpty: true) creates a grouped tab (#10)
-  const ctx = await runtime.dispatchCommand('tabs_context', { createIfEmpty: true, includeAllTabs: true });
+  // 2. tabs_context() auto-creates a grouped tab (#10) when empty and never exposes ungrouped tabs
+  const ctx = await runtime.dispatchCommand('tabs_context', { includeAllTabs: true });
   assert.equal(ctx.tabs.length, 1);
   const tabId = ctx.tabs[0].tabId;
-  assert.equal(ctx.otherTabs.length, 1);
+  assert.equal(ctx.otherTabs, undefined);
 
   // 3. Navigate + GIF recording + CDP click & zoom screenshot
   await runtime.dispatchCommand('gif_creator', { tabId, action: 'start_recording' });
@@ -927,4 +927,37 @@ test('Native Host installer, Plugin installer, and Antigravity manifests conform
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Captures and pointer input suspend the overlay; JS results and log entries are capped', async () => {
+  const { capJsResult } = await import('../extension/background/service-worker.js');
+  const big = capJsResult({ value: 'x'.repeat(30_000) });
+  assert.equal(big.value.length, 20_000);
+  assert.equal(big.truncated, true);
+  assert.equal(big.originalChars, 30_000);
+  assert.equal(capJsResult({ value: { a: 'y'.repeat(25_000) } }).truncated, true);
+  assert.deepEqual(capJsResult({ value: [1, 2] }), { value: [1, 2] });
+  assert.deepEqual(capJsResult({ dialogOpened: {} }), { dialogOpened: {} });
+
+  const mock = createMockChrome();
+  const overlayMsgs = [];
+  mock.api.tabs.sendMessage = async (_tabId, msg) => {
+    overlayMsgs.push(msg.hide === undefined ? msg.type : `${msg.type}:${msg.hide}`);
+  };
+  const runtime = createExtensionRuntime({ chromeApi: mock.api });
+  await runtime.init();
+  const { tabId } = await runtime.dispatchCommand('tabs_create', { url: 'https://example.com/' });
+  await new Promise((r) => setTimeout(r, 0));
+
+  overlayMsgs.length = 0;
+  await runtime.dispatchCommand('computer', { tabId, action: 'screenshot' });
+  await new Promise((r) => setTimeout(r, 0));
+  // No overlay-show for a capture: the overlay is hidden, captured around, then restored
+  assert.deepEqual(overlayMsgs, ['agy:overlay-suspend:true', 'agy:overlay-resume']);
+
+  overlayMsgs.length = 0;
+  await runtime.dispatchCommand('computer', { tabId, action: 'left_click', coordinate: [10, 10] });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(overlayMsgs.includes('agy:overlay-suspend:false'));
+  assert.equal(overlayMsgs.at(-1), 'agy:overlay-resume');
 });

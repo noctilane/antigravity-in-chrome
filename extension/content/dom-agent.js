@@ -22,6 +22,9 @@
   ]);
   const MAX_DOM_DEPTH = 400;
   const SKIP_TAGS = new Set(['script', 'style', 'noscript', 'template', 'svg', 'path', 'head', 'meta', 'link']);
+  const VALUE_TAGS = new Set(['input', 'textarea', 'select', 'option', 'progress', 'meter']);
+  const WRAPPER_TAGS = new Set(['li', 'p', 'td', 'th', 'label']);
+  const NOISE_ROLES = new Set(['presentation', 'none']);
 
   function createAgentInstance(doc) {
     let nextRefCounter = 1;
@@ -173,7 +176,17 @@
             state.len += piece.length + 1;
           }
         } else if (node.nodeType === 1 && !SKIP_TAGS.has(getTag(node)) && isVisible(node)) {
-          collectVisibleText(node, state);
+          if (getTag(node) === 'img') {
+            const alt = String(node.getAttribute?.('alt') || node.getAttribute?.('title') || '')
+              .replace(/\s+/g, ' ')
+              .trim();
+            if (alt) {
+              state.parts.push(alt);
+              state.len += alt.length + 1;
+            }
+          } else {
+            collectVisibleText(node, state);
+          }
         }
       }
     }
@@ -268,7 +281,45 @@
       return normalizeText(out, 200);
     }
 
-    function readPage({ filter = 'all', depth = 14, ref_id, max_chars = 40000 } = {}) {
+    function formatCompactHref(rawHref) {
+      const trimmed = String(rawHref || '').trim();
+      if (!trimmed || trimmed === '#' || /^javascript:/i.test(trimmed)) return '';
+      let compact = trimmed;
+      const origin = doc.location?.origin;
+      if (origin && origin !== 'null' && compact.startsWith(origin)) {
+        compact = compact.slice(origin.length) || '/';
+      }
+      return normalizeText(compact, 60);
+    }
+
+    function hasInteractiveOrHeadingDescendant(el, maxDepth = 4) {
+      if (maxDepth <= 0) return false;
+      for (const ch of el.children || []) {
+        const t = getTag(ch);
+        if (SKIP_TAGS.has(t) || !isVisible(ch)) continue;
+        const r = inferRole(ch);
+        if (isInteractive(ch, r) || /^h[1-6]$/.test(t)) return true;
+        if (hasInteractiveOrHeadingDescendant(ch, maxDepth - 1)) return true;
+      }
+      return false;
+    }
+
+    function isInViewport(el, marginPx = 100) {
+      if (typeof el.getBoundingClientRect !== 'function') return true;
+      const win = doc.defaultView || globalScope;
+      const vw = win.innerWidth || 0;
+      const vh = win.innerHeight || 0;
+      if (vw <= 0 || vh <= 0) return true;
+      const r = el.getBoundingClientRect();
+      if (!r || (r.width === 0 && r.height === 0)) return true;
+      const top = r.top ?? 0;
+      const left = r.left ?? 0;
+      const bottom = r.bottom ?? top + (r.height ?? 0);
+      const right = r.right ?? left + (r.width ?? 0);
+      return bottom >= -marginPx && top <= vh + marginPx && right >= -marginPx && left <= vw + marginPx;
+    }
+
+    function readPage({ filter = 'all', depth = 14, ref_id, max_chars = 40000, include_href = false, viewport_only = false } = {}) {
       let root = doc.body || doc.documentElement;
       if (ref_id) {
         const target = resolveRef(ref_id);
@@ -294,16 +345,33 @@
         if (role === 'hidden') return;
 
         const interactive = isInteractive(el, role);
+        const isNoiseRole = !interactive && NOISE_ROLES.has(role);
         const semantic =
-          interactive ||
-          /^h[1-6]$/.test(tag) ||
-          ['main', 'navigation', 'article', 'form', 'img', 'option', 'p', 'li', 'td', 'th', 'label'].includes(role) ||
-          ['p', 'li', 'td', 'th'].includes(tag);
+          !isNoiseRole &&
+          (interactive ||
+            /^h[1-6]$/.test(tag) ||
+            ['main', 'navigation', 'article', 'form', 'img', 'option', 'p', 'li', 'td', 'th', 'label'].includes(role) ||
+            ['p', 'li', 'td', 'th'].includes(tag));
 
         let nextIndent = indent;
-        const shouldEmit = filter === 'interactive' ? interactive : semantic;
+        let shouldEmit = filter === 'interactive' ? interactive : semantic;
 
         const isLandmarkContainer = ['main', 'navigation', 'article', 'form'].includes(role);
+
+        // Skip redundant wrapper lines (e.g. <li><a href>Mail</a></li>) that only duplicate child text.
+        if (
+          shouldEmit &&
+          !interactive &&
+          WRAPPER_TAGS.has(tag) &&
+          !directTextOf(el) &&
+          hasInteractiveOrHeadingDescendant(el)
+        ) {
+          shouldEmit = false;
+        }
+
+        if (shouldEmit && viewport_only && !isInViewport(el)) {
+          shouldEmit = false;
+        }
 
         if (shouldEmit && indent > depth) {
           depthLimited = true;
@@ -316,7 +384,10 @@
             : isLandmarkContainer
               ? getExplicitLabel(el)
               : normalizeText(directTextOf(el) || visibleTextOf(el));
-          if (interactive || isLandmarkContainer || name) {
+          const compactHref = tag === 'a' ? formatCompactHref(el.getAttribute?.('href')) : '';
+          // Drop unnamed no-op links (e.g. decorative <a href="#"> with no text/alt)
+          const isEmptyNoopLink = interactive && tag === 'a' && !name && !compactHref;
+          if (!isEmptyNoopLink && (interactive || isLandmarkContainer || name)) {
             const parts = [];
             if (interactive) {
               parts.push(`[${assignRef(el)}]`);
@@ -324,10 +395,10 @@
             parts.push(role);
             if (name) parts.push(`"${name}"`);
             if (/^h[1-6]$/.test(tag)) parts.push(`[level=${tag[1]}]`);
-            if (tag === 'a' && el.getAttribute?.('href')) {
-              parts.push(`href="${normalizeText(el.getAttribute('href'), 80)}"`);
+            if (include_href && compactHref) {
+              parts.push(`href="${compactHref}"`);
             }
-            if ('value' in el && el.value !== undefined && el.value !== '' && tag !== 'button') {
+            if (VALUE_TAGS.has(tag) && 'value' in el && el.value !== undefined && String(el.value) !== '') {
               const type = (el.getAttribute?.('type') || '').toLowerCase();
               parts.push(`value="${type === 'password' ? '••••••••' : normalizeText(el.value, 60)}"`);
             }
@@ -390,6 +461,7 @@
       const allEls = doc.querySelectorAll ? doc.querySelectorAll('*') : [];
       for (const el of allEls) {
         const tag = getTag(el);
+        if (tag === 'html' || tag === 'body') continue;
         if (SKIP_TAGS.has(tag) || el.id === '__antigravity-chrome-overlay' || !isRendered(el)) continue;
 
         const role = inferRole(el);
@@ -408,25 +480,43 @@
         if (tokens.every((t) => haystack.includes(t))) score += 35;
 
         if (score > 0) {
-          if (isInteractive(el, role)) score += 15;
-          scored.push({ el, role, tag, name, score });
+          const interactive = isInteractive(el, role);
+          if (interactive) score += 15;
+          scored.push({ el, role, tag, name, score, interactive, isCssMatch: cssMatches.has(el) });
         }
       }
 
-      scored.sort((a, b) => b.score - a.score);
-      const matches = scored.slice(0, limit).map(({ el, role, tag, name }) => {
+      // Drop redundant non-interactive ancestor containers (div/main/ul/li) that merely wrap
+      // a more specific matched descendant, preventing 5-8x response bloat.
+      const ancestorOfMatch = new Set();
+      for (const item of scored) {
+        let cur = item.el.parentElement;
+        while (cur && cur.nodeType === 1) {
+          ancestorOfMatch.add(cur);
+          cur = cur.parentElement;
+        }
+      }
+      const deduped = scored.filter(
+        (item) => item.isCssMatch || item.interactive || !ancestorOfMatch.has(item.el),
+      );
+
+      deduped.sort((a, b) => b.score - a.score);
+      const matches = deduped.slice(0, limit).map(({ el, role, tag, name }) => {
         const rect = getRect(el);
         const type = (el.getAttribute?.('type') || el.type || '').toLowerCase();
-        const rawVal = 'value' in el && el.value !== undefined ? String(el.value) : undefined;
-        return {
+        const rawVal = VALUE_TAGS.has(tag) && 'value' in el && el.value !== undefined ? String(el.value) : undefined;
+        const entry = {
           ref: assignRef(el),
           role,
           tag,
           name,
-          value: rawVal !== undefined && type === 'password' && rawVal !== '' ? '••••••••' : rawVal,
           rect,
           center: [Math.round(rect.x + rect.width / 2), Math.round(rect.y + rect.height / 2)],
         };
+        if (rawVal !== undefined && rawVal !== '') {
+          entry.value = type === 'password' ? '••••••••' : rawVal;
+        }
+        return entry;
       });
 
       return { query: q, count: matches.length, matches };
@@ -454,11 +544,17 @@
         const isHeading = /^h[1-6]$/.test(tag);
         const isBlock = isHeading || ['p', 'div', 'section', 'article', 'li', 'tr', 'blockquote', 'pre'].includes(tag);
         if (isBlock) blocks.push('\n');
+        const markerIndex = blocks.length;
         if (isHeading) blocks.push('#'.repeat(Number(tag[1])) + ' ');
         if (tag === 'li') blocks.push('- ');
+        const contentStart = blocks.length;
 
         for (const child of node.childNodes || []) {
           walk(child);
+        }
+        // Remove empty heading/list markers if no visible text was emitted inside
+        if ((isHeading || tag === 'li') && !blocks.slice(contentStart).some((s) => s.trim())) {
+          blocks.length = markerIndex;
         }
         if (isBlock) blocks.push('\n');
       }
@@ -467,6 +563,8 @@
       const cleaned = blocks
         .join('')
         .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n[ \t]+/g, '\n')
+        .replace(/^-[ \t]*\n+(?!- )(?=\S)/gm, '- ')
         .replace(/\n{3,}/g, '\n\n')
         .trim()
         .slice(0, max_chars);

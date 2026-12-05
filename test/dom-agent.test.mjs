@@ -457,3 +457,67 @@ test('DOM agent masks passwords in find/name and fails loudly on unsupported fal
   agent.syntheticDomAction({ action: 'scroll', coordinate: [10, 10], scroll_direction: 'right', scroll_amount: 1 });
   assert.deepEqual(scrolledArgs, [120, 0]);
 });
+
+test('DOM agent strips redundant wrappers, li value="", no-op href="#", and empty bullets to save tokens', () => {
+  const mailLink = new MiniElement('a', { href: 'https://www.naver.com/mail' }, ['메일']);
+  const liItem = new MiniElement('li', { value: 0 }, [mailLink]);
+  const presTab = new MiniElement('li', { role: 'presentation', value: 0 }, [
+    new MiniElement('a', { role: 'tab', href: '#' }, ['뉴스스탠드']),
+  ]);
+  const logoLink = new MiniElement('a', { href: '#' }, [new MiniElement('img', { alt: '연합뉴스' })]);
+  const emptyNoopLink = new MiniElement('a', { href: '#' }, []);
+  const jsLink = new MiniElement('a', { href: 'javascript:void(0)' }, ['더보기']);
+  const emptyLi = new MiniElement('li', {}, [new MiniElement('div', {}, [''])]);
+  const body = new MiniElement('body', {}, [
+    new MiniElement('ul', {}, [liItem, presTab, emptyLi]),
+    logoLink,
+    emptyNoopLink,
+    jsLink,
+  ]);
+  const doc = {
+    title: 'NAVER',
+    location: { href: 'https://www.naver.com/', origin: 'https://www.naver.com' },
+    body,
+    documentElement: body,
+    defaultView: { getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }) },
+    querySelector: (q) => body.querySelector(q),
+    querySelectorAll: (q) => body.querySelectorAll(q),
+  };
+
+  const agent = globalThis.__agyCreateDomAgent(doc);
+  const compact = agent.readPage({ filter: 'all' });
+
+  // No li value="" or duplicate wrapper lines or presentation noise; href omitted by default
+  assert.doesNotMatch(compact.tree, /value=""/);
+  assert.doesNotMatch(compact.tree, /\bli "메일"/);
+  assert.doesNotMatch(compact.tree, /\bpresentation\b/);
+  assert.doesNotMatch(compact.tree, /href=/);
+  // Img alt inside link becomes the link's accessible name; empty noop link is dropped
+  assert.match(compact.tree, /link "연합뉴스"/);
+  assert.match(compact.tree, /link "더보기"/);
+  assert.equal(compact.tree.split('\n').length, 4);
+
+  // include_href: true emits compact same-origin href while still omitting # and javascript:
+  const withHref = agent.readPage({ filter: 'all', include_href: true });
+  assert.match(withHref.tree, /link "메일" href="\/mail"/);
+  assert.doesNotMatch(withHref.tree, /href="#"/);
+  assert.doesNotMatch(withHref.tree, /javascript:/);
+
+  // find() skips html/body and redundant non-interactive ancestor containers
+  const foundNews = agent.findElements({ query: '뉴스스탠드' });
+  assert.equal(foundNews.count, 1);
+  assert.equal(foundNews.matches[0].role, 'tab');
+  assert.equal(foundNews.matches[0].value, undefined);
+
+  // viewport_only filters out elements far below the viewport
+  doc.defaultView.innerWidth = 1200;
+  doc.defaultView.innerHeight = 600;
+  jsLink.attrs._rect = { left: 10, top: 2000, bottom: 2030, right: 100, width: 90, height: 30 };
+  mailLink.attrs._rect = { left: 10, top: 20, bottom: 50, right: 100, width: 90, height: 30 };
+  const vpOnly = agent.readPage({ filter: 'interactive', viewport_only: true });
+  assert.match(vpOnly.tree, /메일/);
+  assert.doesNotMatch(vpOnly.tree, /더보기/);
+
+  const pageText = agent.getPageText();
+  assert.doesNotMatch(pageText.text, /^-\s*$/m);
+});

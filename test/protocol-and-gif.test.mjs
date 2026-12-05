@@ -276,5 +276,38 @@ test('Tool results are compact and state the untrusted-content notice once', asy
   const all = logs.map((c) => c.text).join('\n');
   assert.equal(all.split(notice).length - 1, 1);
   assert.match(logs[0].text, /^⚠ Untrusted website content/);
-  assert.deepEqual(JSON.parse(logs[1].text).messages, [{ level: 'log', text: 'hi' }]);
+  assert.equal(logs[1].text, 'captureChannel: cdp, channelTamperProof: true, count: 1\n[log] hi');
+});
+
+test('Monitor results render one line per entry, including the page-reported section', async () => {
+  const { executeMcpTool } = await import('../src/mcp/tools.mjs');
+  const bridge = {
+    callExtension: async () => ({
+      captureChannel: 'cdp',
+      channelTamperProof: true,
+      contentNotice: 'notice',
+      count: 2,
+      requests: [
+        { type: 'fetch', method: 'POST', url: 'https://a.test/x', status: 500, ok: false, durationMs: 250 },
+        { type: 'script', method: 'GET', url: 'https://a.test/a.js', status: 0, ok: false, error: 'net::ERR_BLOCKED' },
+      ],
+      pageReportedBeforeMonitoring: {
+        captureChannel: 'page-hook',
+        channelTamperProof: false,
+        contentNotice: 'forgeable',
+        count: 1,
+        requests: [{ type: 'xhr', method: 'GET', url: '/early', status: null }],
+      },
+    }),
+  };
+  const out = await executeMcpTool(bridge, 'read_network_requests', { tabId: 1 });
+  assert.deepEqual(out[1].text.split('\n'), [
+    'captureChannel: cdp, channelTamperProof: true, count: 2',
+    '500 POST https://a.test/x 250ms fetch',
+    'ERR(net::ERR_BLOCKED) GET https://a.test/a.js script',
+    '',
+    '--- pageReportedBeforeMonitoring: forgeable ---',
+    'captureChannel: page-hook, channelTamperProof: false, count: 1',
+    'pending GET /early xhr',
+  ]);
 });

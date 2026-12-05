@@ -150,11 +150,29 @@ export class TabGroupManager {
   }
 
   /**
-   * Resolves once the tab finishes a load that started after this call (a "loading" or URL
-   * update followed by "complete"). Navigations that never start (same-document or no-op)
-   * resolve after `idleMs` if the tab is still complete; `timeoutMs` bounds slow pages.
+   * Checks document.readyState via chrome.scripting when available so slow third-party
+   * trackers/ads do not block navigation for 15-20s after the DOM is already usable.
    */
-  watchNavigation(tabId, timeoutMs = 20_000, { idleMs = 1500 } = {}) {
+  async _isDomInteractive(tabId) {
+    if (!this.chrome.scripting?.executeScript) return false;
+    try {
+      const [res] = await this.chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => document.readyState,
+      });
+      return res?.result === 'interactive' || res?.result === 'complete';
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Resolves once the tab finishes a load that started after this call (a "loading" or URL
+   * update followed by "complete", or DOM interactive + short settle grace). Navigations
+   * that never start (same-document or no-op) resolve after `idleMs` if the tab is still
+   * complete; `timeoutMs` bounds slow pages.
+   */
+  watchNavigation(tabId, timeoutMs = 20_000, { idleMs = 1500, interactiveGraceMs = 250 } = {}) {
     const onUpdated = this.chrome.tabs.onUpdated;
     const onRemoved = this.chrome.tabs.onRemoved;
     if (!onUpdated) return Object.assign(Promise.resolve(), { cancel() {} });
@@ -162,18 +180,37 @@ export class TabGroupManager {
     const promise = new Promise((resolve) => {
       let started = false;
       let settled = false;
+      let domPollTimer = null;
+      let graceTimer = null;
       const done = () => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         clearTimeout(idleTimer);
+        if (domPollTimer) clearTimeout(domPollTimer);
+        if (graceTimer) clearTimeout(graceTimer);
         onUpdated.removeListener(listener);
         onRemoved?.removeListener?.(removedListener);
         resolve();
       };
+      const scheduleDomPoll = (delayMs = 300) => {
+        if (settled || domPollTimer || graceTimer || !this.chrome.scripting?.executeScript) return;
+        domPollTimer = setTimeout(async () => {
+          domPollTimer = null;
+          if (settled) return;
+          if (await this._isDomInteractive(tabId)) {
+            if (!settled && !graceTimer) graceTimer = setTimeout(done, interactiveGraceMs);
+          } else {
+            scheduleDomPoll(300);
+          }
+        }, delayMs);
+      };
       const listener = (updatedId, info) => {
         if (updatedId !== tabId) return;
-        if (info.status === 'loading' || info.url !== undefined) started = true;
+        if (info.status === 'loading' || info.url !== undefined) {
+          started = true;
+          scheduleDomPoll(600);
+        }
         if (started && info.status === 'complete') done();
       };
       const removedListener = (removedId) => {
@@ -197,15 +234,34 @@ export class TabGroupManager {
     return promise;
   }
 
-  async waitForLoad(tabId, timeoutMs = 15_000) {
+  async waitForLoad(tabId, timeoutMs = 15_000, { interactiveGraceMs = 250 } = {}) {
     const tab = await this.chrome.tabs.get(tabId);
     if (!tab || tab.status === 'complete' || !this.chrome.tabs.onUpdated) return;
 
     return new Promise((resolve) => {
+      let settled = false;
+      let domPollTimer = null;
+      let graceTimer = null;
       const done = () => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
+        if (domPollTimer) clearTimeout(domPollTimer);
+        if (graceTimer) clearTimeout(graceTimer);
         this.chrome.tabs.onUpdated.removeListener(listener);
         resolve();
+      };
+      const scheduleDomPoll = (delayMs = 300) => {
+        if (settled || domPollTimer || graceTimer || !this.chrome.scripting?.executeScript) return;
+        domPollTimer = setTimeout(async () => {
+          domPollTimer = null;
+          if (settled) return;
+          if (await this._isDomInteractive(tabId)) {
+            if (!settled && !graceTimer) graceTimer = setTimeout(done, interactiveGraceMs);
+          } else {
+            scheduleDomPoll(300);
+          }
+        }, delayMs);
       };
       const listener = (updatedId, info) => {
         if (updatedId === tabId && info.status === 'complete') {
@@ -214,6 +270,7 @@ export class TabGroupManager {
       };
       const timer = setTimeout(done, timeoutMs);
       this.chrome.tabs.onUpdated.addListener(listener);
+      scheduleDomPoll(600);
     });
   }
 }

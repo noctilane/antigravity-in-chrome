@@ -5,7 +5,7 @@ import { executeMcpTool, TOOL_DEFINITIONS } from './tools.mjs';
 
 const SERVER_INSTRUCTIONS = [
   'Antigravity in Chrome connects directly to the user\'s live Chrome browser session via the Antigravity Chrome Extension.',
-  '1. Always start with `tabs_context` (with `createIfEmpty: true` if needed) to discover open tabIds in the Antigravity tab group.',
+  '1. Always start with `tabs_context` to discover open tabIds in the Antigravity tab group (it automatically creates a managed tab when empty and never exposes ungrouped tabs).',
   '2. Prefer `read_page` or `find` to obtain semantic `ref_*` IDs and interact via `computer` (with `ref`) or `form_input` rather than guessing pixel coordinates.',
   '3. Use `computer` with `action: "screenshot"` or `"zoom"` when visual layout verification is needed.',
 ].join('\n');

@@ -253,3 +253,71 @@ test('Multi-client BridgeHub + Native Messaging Host + MCP Server end-to-end too
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('BridgeClient connects to an existing hub without createConnection and auto-launches Chrome when disconnected', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-real-ipc-'));
+  const stateFilePath = path.join(tmpDir, 'bridge.json');
+  const ipcSocketPath = process.platform === 'win32' ? null : path.join(tmpDir, 'hub.sock');
+
+  let client1;
+  let client2;
+  let nativeBridge;
+  try {
+    // 1. Real transport (no createConnection): verify client2 discovers client1's hub without ERR_HTTP_INVALID_HEADER_VALUE
+    let launchCount = 0;
+    const extToHost = new PassThrough();
+    const hostToExt = new PassThrough();
+    const extChannel = attachNativeStream(hostToExt, extToHost, {
+      onMessage(msg) {
+        if (msg.type === 'command' && msg.method === 'tabs_context') {
+          extChannel.send({
+            id: msg.id,
+            result: { groupTitle: 'Antigravity', groupId: 7, tabs: [{ tabId: 42, url: 'about:blank' }] },
+          });
+        }
+      },
+    });
+
+    client1 = new BridgeClient({
+      stateFilePath,
+      ipcSocketPath,
+      listenTcp: process.platform === 'win32',
+      port: 0,
+      waitForExtensionMs: 50,
+      autoLaunchBrowser: true,
+      browserLaunchTimeoutMs: 3000,
+      launchBrowser: async () => {
+        launchCount++;
+        // Simulate Chrome waking up and spawning the Native Messaging host on the real socket
+        nativeBridge = await startNativeMessagingBridge({
+          readable: extToHost,
+          writable: hostToExt,
+          clientOptions: { stateFilePath, ipcSocketPath, listenTcp: false },
+        });
+        return { launched: true };
+      },
+    });
+
+    // Triggering callExtension while disconnected should auto-launch Chrome and succeed once connected
+    const res1 = await client1.callExtension('tabs_context', { createIfEmpty: true });
+    assert.equal(launchCount, 1);
+    assert.equal(res1.tabs[0].tabId, 42);
+
+    // 2. A second BridgeClient with no createConnection probes and reuses the existing hub in remote mode
+    client2 = new BridgeClient({
+      stateFilePath,
+      ipcSocketPath,
+      listenTcp: false,
+      waitForExtensionMs: 200,
+    });
+    const ensure2 = await client2.ensureHub();
+    assert.equal(ensure2.mode, 'remote');
+    const res2 = await client2.callExtension('tabs_context', { createIfEmpty: true });
+    assert.equal(res2.tabs[0].tabId, 42);
+  } finally {
+    await nativeBridge?.shutdown();
+    await client2?.close();
+    await client1?.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -411,7 +411,9 @@ export class CdpInputController {
    * straight to click/scroll (CDP input is CSS px; captureVisibleTab is device px, 2x on Retina).
    * `getCssViewport` should resolve { width, height } of the page viewport in CSS px.
    */
-  async captureScreenshot(tabId, { region, getCssViewport } = {}) {
+  async captureScreenshot(tabId, { region, getCssViewport, format = 'png', quality = 78 } = {}) {
+    const useJpeg = format === 'jpeg';
+    const clampedQuality = Math.min(100, Math.max(10, Math.round(Number(quality) || 78)));
     const tab = await this.chrome.tabs.get(tabId);
     if (!tab.active) {
       await this.chrome.tabs.update(tabId, { active: true });
@@ -429,13 +431,15 @@ export class CdpInputController {
       const pageX = metrics?.cssVisualViewport?.pageX ?? 0;
       const pageY = metrics?.cssVisualViewport?.pageY ?? 0;
       const shot = await this.sendCdp(tabId, 'Page.captureScreenshot', {
-        format: 'png',
+        format: useJpeg ? 'jpeg' : 'png',
+        ...(useJpeg ? { quality: clampedQuality } : {}),
         clip: { x: x0 + pageX, y: y0 + pageY, width: clipW, height: clipH, scale: 1 },
       });
-      const size = pngSize(shot.data);
+      const mimeType = useJpeg ? 'image/jpeg' : 'image/png';
+      const size = imageSize(shot.data, mimeType);
       return {
         base64Data: shot.data,
-        mimeType: 'image/png',
+        mimeType,
         viewportWidth,
         viewportHeight,
         region,
@@ -444,13 +448,19 @@ export class CdpInputController {
       };
     }
 
-    const dataUrl = await this.chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+    const captureOpts = useJpeg ? { format: 'jpeg', quality: clampedQuality } : { format: 'png' };
+    const dataUrl = await this.chrome.tabs.captureVisibleTab(tab.windowId, captureOpts);
+    const detectedMime = /^data:(image\/(?:png|jpeg));base64,/i.exec(dataUrl)?.[1]?.toLowerCase();
+    const mimeType = detectedMime || (useJpeg ? 'image/jpeg' : 'image/png');
     let base64Data = dataUrl.replace(/^data:image\/\w+;base64,/, '');
-    let size = pngSize(base64Data);
+    let size = imageSize(base64Data, mimeType);
     if (size && size.width > viewportWidth * 1.01 && this.imageScaler) {
       try {
-        base64Data = await this.imageScaler(base64Data, viewportWidth, viewportHeight);
-        size = pngSize(base64Data) ?? { width: viewportWidth, height: viewportHeight };
+        base64Data = await this.imageScaler(base64Data, viewportWidth, viewportHeight, {
+          mimeType,
+          quality: clampedQuality,
+        });
+        size = imageSize(base64Data, mimeType) ?? { width: viewportWidth, height: viewportHeight };
       } catch {
         // keep device-pixel image; coordinateScale below tells the agent how to convert
       }
@@ -458,7 +468,7 @@ export class CdpInputController {
     const coordinateScale = size ? Math.round((size.width / viewportWidth) * 1000) / 1000 : 1;
     return {
       base64Data,
-      mimeType: 'image/png',
+      mimeType,
       viewportWidth,
       viewportHeight,
       imageWidth: size?.width,
@@ -481,14 +491,42 @@ export function pngSize(base64) {
   }
 }
 
+/** Reads width/height from a base64 JPEG's SOF marker without decoding the image. */
+export function jpegSize(base64) {
+  try {
+    const bin = atob(String(base64).slice(0, 8192));
+    if (bin.length < 4 || bin.charCodeAt(0) !== 0xff || bin.charCodeAt(1) !== 0xd8) return null;
+    let i = 2;
+    while (i + 9 < bin.length) {
+      if (bin.charCodeAt(i) !== 0xff) break;
+      const marker = bin.charCodeAt(i + 1);
+      if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+        const height = (bin.charCodeAt(i + 5) << 8) | bin.charCodeAt(i + 6);
+        const width = (bin.charCodeAt(i + 7) << 8) | bin.charCodeAt(i + 8);
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+      const segLen = (bin.charCodeAt(i + 2) << 8) | bin.charCodeAt(i + 3);
+      if (segLen < 2) break;
+      i += 2 + segLen;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function imageSize(base64, mimeType = 'image/png') {
+  return mimeType === 'image/jpeg' ? jpegSize(base64) || pngSize(base64) : pngSize(base64) || jpegSize(base64);
+}
+
 /** Default scaler for MV3 service workers (OffscreenCanvas + createImageBitmap). */
-export async function scalePngWithOffscreenCanvas(base64, width, height) {
+export async function scalePngWithOffscreenCanvas(base64, width, height, { mimeType = 'image/png', quality = 78 } = {}) {
   const w = Math.max(1, Math.round(width));
   const h = Math.max(1, Math.round(height));
   const bin = atob(base64);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }), {
+  const bitmap = await createImageBitmap(new Blob([bytes], { type: mimeType }), {
     resizeWidth: w,
     resizeHeight: h,
     resizeQuality: 'high',
@@ -496,7 +534,8 @@ export async function scalePngWithOffscreenCanvas(base64, width, height) {
   const canvas = new OffscreenCanvas(w, h);
   canvas.getContext('2d').drawImage(bitmap, 0, 0);
   bitmap.close?.();
-  const out = new Uint8Array(await (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer());
+  const blobOpts = mimeType === 'image/jpeg' ? { type: 'image/jpeg', quality: quality / 100 } : { type: 'image/png' };
+  const out = new Uint8Array(await (await canvas.convertToBlob(blobOpts)).arrayBuffer());
   let str = '';
   for (let i = 0; i < out.length; i += 0x8000) str += String.fromCharCode(...out.subarray(i, i + 0x8000));
   return btoa(str);

@@ -16,7 +16,7 @@ description: >-
 ## Standard Workflow
 
 1. **Discover or create a managed tab**:
-   - Call `tabs_context` first (`createIfEmpty: true` if opening a new session, or `includeAllTabs: true` to see what else is open).
+   - Call `tabs_context` first (automatically creates a tab in the Antigravity group when no managed tabs exist, and never exposes ungrouped tabs).
    - If the user wants you to work on an existing ungrouped tab, ask them to click **+ Attach Current Tab** in the Chrome Antigravity Side Panel (or open the URL in a new grouped tab via `tabs_create`).
 2. **Read structure before acting**:
    - Use `read_page` (`filter: "interactive"` for quick form/button actions, or `filter: "all"` for full semantic hierarchy).

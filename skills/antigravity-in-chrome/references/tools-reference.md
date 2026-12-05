@@ -4,11 +4,11 @@ All tools are exposed by the `antigravity_in_chrome` MCP server.
 
 | Tool | Read-Only | Key Parameters | Purpose |
 | :--- | :--- | :--- | :--- |
-| `tabs_context` | Yes | `createIfEmpty?`, `includeAllTabs?` | List tabs in the `Antigravity` tab group (and optionally ungrouped tabs). |
+| `tabs_context` | Yes | `createIfEmpty?` | List tabs in the `Antigravity` tab group (auto-creates a tab when empty by default; never exposes ungrouped tabs). |
 | `tabs_create` | No | `url?`, `active?` | Create a new tab inside the `Antigravity` tab group. |
 | `tabs_close` | No | `tabId`, `detachOnly?` | Close a managed tab or ungroup (`detachOnly: true`) without closing. |
 | `navigate` | No | `tabId`, `url` | Load an `http(s)` URL, or `"back"`, `"forward"`, `"reload"`. |
-| `read_page` | Yes | `tabId`, `filter?`, `depth?`, `ref_id?`, `max_chars?` | Return semantic/accessibility tree with `ref_1`, `ref_2`, ... identifiers. `depth` counts nesting of returned nodes (layout wrappers are skipped); an "omitted" marker means pass `ref_id` or a larger `depth`. |
+| `read_page` | Yes | `tabId`, `filter?`, `depth?`, `ref_id?`, `max_chars?`, `include_href?`, `viewport_only?` | Return semantic/accessibility tree with `ref_1`, `ref_2`, ... identifiers. `include_href` defaults to `false` to save tokens; set `viewport_only: true` to inspect only the visible viewport. `depth` counts nesting of returned nodes (layout wrappers are skipped). |
 | `find` | Yes | `tabId`, `query` | Search elements by text, `aria-label`, `placeholder`, role, or CSS selector. |
 | `get_page_text` | Yes | `tabId`, `max_chars?` | Extract clean readable article/main text from the page. |
 | `form_input` | No | `tabId`, `ref`, `value` | Set input/textarea/select/checkbox/contenteditable values with React/Vue events. |

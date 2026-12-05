@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 
+import { isExtensionNotConnectedError, launchChromeBrowser } from './browser-launcher.mjs';
 import { BridgeHub, getDefaultBridgePaths } from './hub.mjs';
 
 function httpJsonRequest({
@@ -23,11 +24,12 @@ function httpJsonRequest({
     const payload = body !== undefined ? Buffer.from(JSON.stringify(body), 'utf8') : null;
     const req = http.request({
       ...endpoint,
+      ...(createConnection ? {} : { agent: false }),
       path,
       method,
       headers: {
         Host: host || 'localhost',
-        Connection: createConnection ? 'close' : undefined,
+        Connection: 'close',
         ...(payload
           ? { 'Content-Type': 'application/json', 'Content-Length': String(payload.length) }
           : {}),
@@ -82,10 +84,14 @@ export class BridgeClient {
       unref: options.unref ?? true,
     };
     this.waitForExtensionMs = options.waitForExtensionMs ?? 1500;
+    this.autoLaunchBrowser = options.autoLaunchBrowser ?? false;
+    this.browserLaunchTimeoutMs = options.browserLaunchTimeoutMs ?? 15_000;
+    this.launchBrowser = options.launchBrowser ?? launchChromeBrowser;
     this.createConnection = options.createConnection;
     this._ownedHub = null;
     this._remoteState = null;
     this._ensurePromise = null;
+    this._launchPromise = null;
   }
 
   readExistingState() {
@@ -116,6 +122,7 @@ export class BridgeClient {
 
   async ensureHub() {
     if (this._ownedHub) return { mode: 'in-process', state: this._ownedHub.getState() };
+    if (this._remoteState) return { mode: 'remote', state: this._remoteState };
     if (this._ensurePromise) return this._ensurePromise;
 
     this._ensurePromise = (async () => {
@@ -139,16 +146,41 @@ export class BridgeClient {
     }
   }
 
-  async callExtension(method, params = {}, { timeoutMs = 90_000 } = {}) {
+  async _ensureBrowserLaunched() {
+    if (!this._launchPromise) {
+      this._launchPromise = Promise.resolve()
+        .then(() => this.launchBrowser())
+        .finally(() => {
+          this._launchPromise = null;
+        });
+    }
+    return this._launchPromise;
+  }
+
+  async _maybeAdoptRemoteHub() {
+    if (!this._ownedHub || this._ownedHub.isExtensionConnected) return false;
+    const existing = this.readExistingState();
+    if (!existing || existing.pid === process.pid) return false;
+    if (!(await this._probeExistingHub(existing))) return false;
+    const staleHub = this._ownedHub;
+    this._ownedHub = null;
+    this._remoteState = existing;
+    await staleHub.close().catch(() => {});
+    return true;
+  }
+
+  async _callHub(method, params, { timeoutMs, waitForExtensionMs }) {
     await this.ensureHub();
+    await this._maybeAdoptRemoteHub();
 
     if (this._ownedHub) {
       return this._ownedHub.callExtension(method, params, {
         timeoutMs,
-        waitForExtensionMs: this.waitForExtensionMs,
+        waitForExtensionMs,
       });
     }
 
+    const rpcHttpTimeoutMs = timeoutMs + waitForExtensionMs + 5000;
     let state = this._remoteState;
     let rpcRes;
     try {
@@ -160,9 +192,32 @@ export class BridgeClient {
         path: '/rpc',
         method: 'POST',
         headers: { 'x-agy-bridge-token': state.token },
-        body: { method, params, timeoutMs, waitForExtensionMs: this.waitForExtensionMs },
-        timeoutMs: timeoutMs + 5000,
+        body: { method, params, timeoutMs, waitForExtensionMs },
+        timeoutMs: rpcHttpTimeoutMs,
       });
+      // Hub restarted on the same socket with a rotated token: refresh state and retry once
+      if (rpcRes.statusCode === 401) {
+        this._remoteState = null;
+        await this.ensureHub();
+        if (this._ownedHub) {
+          return this._ownedHub.callExtension(method, params, {
+            timeoutMs,
+            waitForExtensionMs,
+          });
+        }
+        state = this._remoteState;
+        rpcRes = await httpJsonRequest({
+          createConnection: this.createConnection,
+          socketPath: state.ipcSocketPath,
+          host: state.host,
+          port: state.port,
+          path: '/rpc',
+          method: 'POST',
+          headers: { 'x-agy-bridge-token': state.token },
+          body: { method, params, timeoutMs, waitForExtensionMs },
+          timeoutMs: rpcHttpTimeoutMs,
+        });
+      }
     } catch (err) {
       // Only retry when the hub was unreachable (the command was never delivered). A timeout
       // or a reset after sending may mean it already ran: resending could click/submit twice.
@@ -173,7 +228,7 @@ export class BridgeClient {
       if (this._ownedHub) {
         return this._ownedHub.callExtension(method, params, {
           timeoutMs,
-          waitForExtensionMs: this.waitForExtensionMs,
+          waitForExtensionMs,
         });
       }
       state = this._remoteState;
@@ -185,15 +240,60 @@ export class BridgeClient {
         path: '/rpc',
         method: 'POST',
         headers: { 'x-agy-bridge-token': state.token },
-        body: { method, params, timeoutMs, waitForExtensionMs: this.waitForExtensionMs },
-        timeoutMs: timeoutMs + 5000,
+        body: { method, params, timeoutMs, waitForExtensionMs },
+        timeoutMs: rpcHttpTimeoutMs,
       });
+      // Hub restarted on the same socket with a rotated token: refresh state and retry once
+      if (rpcRes.statusCode === 401) {
+        this._remoteState = null;
+        await this.ensureHub();
+        if (this._ownedHub) {
+          return this._ownedHub.callExtension(method, params, {
+            timeoutMs,
+            waitForExtensionMs,
+          });
+        }
+        state = this._remoteState;
+        rpcRes = await httpJsonRequest({
+          createConnection: this.createConnection,
+          socketPath: state.ipcSocketPath,
+          host: state.host,
+          port: state.port,
+          path: '/rpc',
+          method: 'POST',
+          headers: { 'x-agy-bridge-token': state.token },
+          body: { method, params, timeoutMs, waitForExtensionMs },
+          timeoutMs: rpcHttpTimeoutMs,
+        });
+      }
     }
 
     if (!rpcRes.data?.ok) {
       throw new Error(rpcRes.data?.error || `Bridge RPC failed for "${method}"`);
     }
     return rpcRes.data.result;
+  }
+
+  async callExtension(method, params = {}, { timeoutMs = 90_000 } = {}) {
+    try {
+      return await this._callHub(method, params, {
+        timeoutMs,
+        waitForExtensionMs: this.waitForExtensionMs,
+      });
+    } catch (err) {
+      if (!this.autoLaunchBrowser || !isExtensionNotConnectedError(err)) {
+        throw err;
+      }
+      try {
+        await this._ensureBrowserLaunched();
+      } catch (launchErr) {
+        throw new Error(`${err.message} (auto-launch failed: ${launchErr.message})`);
+      }
+      return this._callHub(method, params, {
+        timeoutMs,
+        waitForExtensionMs: this.browserLaunchTimeoutMs,
+      });
+    }
   }
 
   async close() {

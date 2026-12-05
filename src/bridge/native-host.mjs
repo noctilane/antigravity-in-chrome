@@ -12,12 +12,14 @@ export async function startNativeMessagingBridge({
   writable = process.stdout,
   clientOptions = {},
   onShutdown,
+  hubCheckIntervalMs = 3000,
 } = {}) {
   const bridgeClient = new BridgeClient({ ...clientOptions, unref: false });
   let ws;
   let state;
+  let mode;
   try {
-    ({ state } = await bridgeClient.ensureHub());
+    ({ mode, state } = await bridgeClient.ensureHub());
     const wsUrl = state.port ? `ws://${state.host}:${state.port}/ws` : 'ws://localhost/ws';
     ws = await connectWebSocket(wsUrl, {
       createConnection: clientOptions.createConnection,
@@ -33,9 +35,14 @@ export async function startNativeMessagingBridge({
   }
 
   let closed = false;
+  let hubWatchTimer = null;
   const shutdown = async () => {
     if (closed) return;
     closed = true;
+    if (hubWatchTimer) {
+      clearInterval(hubWatchTimer);
+      hubWatchTimer = null;
+    }
     try {
       ws.close(1000, 'Native host closed');
     } catch {
@@ -44,6 +51,28 @@ export async function startNativeMessagingBridge({
     await bridgeClient.close();
     onShutdown?.();
   };
+
+  // If this native host owns an in-process hub and another live hub (e.g. a newly
+  // started MCP server) takes over bridge.json, shut down so Chrome auto-reconnects
+  // straight to the active hub without needing a manual Reconnect click.
+  if (mode === 'in-process' && hubCheckIntervalMs > 0) {
+    let checking = false;
+    hubWatchTimer = setInterval(async () => {
+      if (closed || checking) return;
+      checking = true;
+      try {
+        const existing = bridgeClient.readExistingState();
+        if (existing && existing.pid !== process.pid && (await bridgeClient._probeExistingHub(existing))) {
+          void shutdown();
+        }
+      } catch {
+        // ignore transient read errors
+      } finally {
+        checking = false;
+      }
+    }, hubCheckIntervalMs);
+    hubWatchTimer.unref?.();
+  }
 
   const nativeChannel = attachNativeStream(readable, writable, {
     maxSendBytes: MAX_HOST_TO_CHROME_BYTES,

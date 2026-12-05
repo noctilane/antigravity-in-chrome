@@ -21,6 +21,50 @@ const MAX_UPLOAD_CHARS = 70 * 1024 * 1024; // ~50 MB file as base64
 const UPLOAD_TTL_MS = 120_000;
 const MAX_GIF_SESSION_CHARS = 24 * 1024 * 1024; // export must fit the host's 32 MB frame limit
 const JAVASCRIPT_TOOL_TIMEOUT_MS = 75_000; // stays under the hub's 90s request timeout
+const OVERLAY_SUSPEND_TIMEOUT_MS = 300;
+const MAX_JS_RESULT_CHARS = 20_000;
+const MAX_LOG_TEXT_CHARS = 500;
+const MAX_LOG_URL_CHARS = 200;
+const DEFAULT_LOG_LIMIT = 50;
+
+function clip(value, max) {
+  if (typeof value !== 'string' || value.length <= max) return value;
+  return `${value.slice(0, max)}…[+${value.length - max} chars]`;
+}
+
+// One console.log of a big object or one data: URL must not cost the agent thousands of tokens.
+function compactLogEntry(entry) {
+  if (!entry || typeof entry !== 'object') return entry;
+  const out = { ...entry };
+  if ('text' in out) out.text = clip(out.text, MAX_LOG_TEXT_CHARS);
+  if ('url' in out) out.url = clip(out.url, MAX_LOG_URL_CHARS);
+  if ('source' in out) out.source = clip(out.source, MAX_LOG_URL_CHARS);
+  if ('error' in out) out.error = clip(out.error, MAX_LOG_URL_CHARS);
+  return out;
+}
+
+/** Caps what javascript_tool returns to the agent (e.g. `document.body.innerHTML`). */
+export function capJsResult(result, maxChars = MAX_JS_RESULT_CHARS) {
+  if (!result || typeof result !== 'object' || !('value' in result)) return result;
+  const { value } = result;
+  let text;
+  if (typeof value === 'string') text = value;
+  else {
+    try {
+      text = JSON.stringify(value);
+    } catch {
+      text = String(value);
+    }
+  }
+  if (typeof text !== 'string' || text.length <= maxChars) return result;
+  return {
+    ...result,
+    value: text.slice(0, maxChars),
+    truncated: true,
+    originalChars: text.length,
+    note: `Result truncated to ${maxChars} of ${text.length} chars. Return only the fields you need, or slice/filter in the script.`,
+  };
+}
 
 const TIMED_OUT = Symbol('timed-out');
 const POINTER_ACTIONS = new Set(['left_click', 'right_click', 'middle_click', 'double_click', 'triple_click', 'hover']);
@@ -72,6 +116,8 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
   let nativePort = null;
   let wsSocket = null;
   let wsAuthenticated = false;
+  let reconnectTimer = null;
+  let reconnectAttempts = 0;
   let stoppedByUser = false; // latched by Stop until the user clicks Resume
   let pairingKey = null; // shared secret for the WebSocket fallback (see `npm run pairing-key`)
   // 'connecting-native' | 'connected-native' | 'authenticating-ws' | 'connected-ws' | 'disconnected'
@@ -129,6 +175,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
   // (Network.enable has no replay), or when the debugger cannot attach at all.
   async function readMonitored(kind, params) {
     const { tabId } = params;
+    params = { ...params, limit: params.limit ?? DEFAULT_LOG_LIMIT };
     const listKey = kind === 'console' ? 'messages' : 'requests';
     const pageReader =
       kind === 'console'
@@ -144,7 +191,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
 
     if (cdpError) {
       const page = await readPageReported(tabId, pageReader, params);
-      const items = page?.[listKey] ?? [];
+      const items = (page?.[listKey] ?? []).map(compactLogEntry);
       return {
         captureChannel: 'page-hook',
         channelTamperProof: false,
@@ -156,7 +203,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     }
 
     const cdp = kind === 'console' ? cdpMonitor.readConsole(tabId, params) : cdpMonitor.readNetwork(tabId, params);
-    const items = cdp[listKey];
+    const items = cdp[listKey].map(compactLogEntry);
     const result = {
       captureChannel: 'cdp',
       channelTamperProof: true,
@@ -167,7 +214,9 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     };
     if (kind === 'network') {
       const page = await readPageReported(tabId, pageReader, params);
-      const before = (page?.[listKey] ?? []).filter((e) => typeof e.timestamp === 'number' && e.timestamp < cdp.since);
+      const before = (page?.[listKey] ?? [])
+        .filter((e) => typeof e.timestamp === 'number' && e.timestamp < cdp.since)
+        .map(compactLogEntry);
       if (before.length > 0) {
         result.pageReportedBeforeMonitoring = {
           captureChannel: 'page-hook',
@@ -265,11 +314,48 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     return vp?.width > 0 && vp?.height > 0 ? vp : null;
   }
 
-  async function notifyOverlay(tabId, label) {
+  async function notifyOverlay(tabId, label, autoHideMs = 12_000) {
     try {
-      await chrome.tabs.sendMessage(tabId, { type: 'agy:overlay-show', label, autoHideMs: 3500 });
+      await chrome.tabs.sendMessage(tabId, { type: 'agy:overlay-show', label, autoHideMs });
     } catch {
-      // Content script may not be loaded on about:blank
+      // Content script may not be loaded yet (e.g. tab predated extension reload)
+      try {
+        const tab = await chrome.tabs.get(tabId);
+        if (tab?.url && /^https?:\/\//i.test(tab.url) && chrome.scripting?.executeScript) {
+          await chrome.scripting.executeScript({ target: { tabId }, files: ['content/overlay.js'] });
+          await chrome.tabs.sendMessage(tabId, { type: 'agy:overlay-show', label, autoHideMs });
+        }
+      } catch {
+        // Ignore on restricted pages or about:blank
+      }
+    }
+  }
+
+  // Runs `fn` with the overlay out of the way: hidden for captures (so it is not part of
+  // the image), click-through for pointer input (so the pill/Stop button cannot swallow a
+  // click aimed at the page). Best effort: pages without the overlay just run `fn`.
+  async function withOverlaySuspended(tabId, { hide }, fn) {
+    let timer;
+    try {
+      await Promise.race([
+        Promise.resolve(chrome.tabs.sendMessage?.(tabId, { type: 'agy:overlay-suspend', hide })).catch(() => {}),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, OVERLAY_SUSPEND_TIMEOUT_MS);
+        }),
+      ]);
+    } catch {
+      // no content script on this page
+    } finally {
+      clearTimeout(timer);
+    }
+    try {
+      return await fn();
+    } finally {
+      try {
+        Promise.resolve(chrome.tabs.sendMessage?.(tabId, { type: 'agy:overlay-resume' })).catch(() => {});
+      } catch {
+        // ignore
+      }
     }
   }
 
@@ -277,7 +363,12 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     const session = gifSessions.get(tabId);
     if (!session?.recording) return;
     try {
-      const shot = await cdpInput.captureScreenshot(tabId, { getCssViewport: () => getCssViewport(tabId) });
+      const shot = await withOverlaySuspended(tabId, { hide: true }, () =>
+        cdpInput.captureScreenshot(tabId, {
+          format: 'png',
+          getCssViewport: () => getCssViewport(tabId),
+        }),
+      );
       const chars = shot.base64Data.length;
       if (session.frames.length < 60 && (session.chars ?? 0) + chars <= MAX_GIF_SESSION_CHARS) {
         session.frames.push({ pngBase64: shot.base64Data, delayMs: 600 });
@@ -291,15 +382,24 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
   }
 
   async function handleComputer(params) {
-    const { tabId, action, ref, coordinate, start_coordinate, text, modifiers, scroll_direction, scroll_amount, region } =
-      params;
+    const { tabId, action } = params;
 
     if (action === 'screenshot' || action === 'zoom') {
-      return cdpInput.captureScreenshot(tabId, {
-        region: action === 'zoom' ? region : undefined,
-        getCssViewport: () => getCssViewport(tabId),
-      });
+      return withOverlaySuspended(tabId, { hide: true }, () =>
+        cdpInput.captureScreenshot(tabId, {
+          region: action === 'zoom' ? params.region : undefined,
+          format: params.format || 'jpeg',
+          quality: params.quality ?? 78,
+          getCssViewport: () => getCssViewport(tabId),
+        }),
+      );
     }
+    if (action === 'type' || action === 'key') return performComputerInput(params);
+    return withOverlaySuspended(tabId, { hide: false }, () => performComputerInput(params));
+  }
+
+  async function performComputerInput(params) {
+    const { tabId, action, ref, coordinate, start_coordinate, text, modifiers, scroll_direction, scroll_amount } = params;
 
     let x = coordinate?.[0];
     let y = coordinate?.[1];
@@ -380,14 +480,18 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
 
       await permissions.check({ method, params, tabUrl });
 
-      if (params.tabId !== undefined && method !== 'tabs_close') {
+      const isCapture = method === 'computer' && (params.action === 'screenshot' || params.action === 'zoom');
+      if (params.tabId !== undefined && method !== 'tabs_close' && !isCapture) {
         void notifyOverlay(params.tabId, `Antigravity · ${method}`);
       }
 
       let result;
       switch (method) {
         case 'tabs_context':
-          result = await tabManager.getContext(params);
+          result = await tabManager.getContext({
+            createIfEmpty: params?.createIfEmpty !== false,
+            includeAllTabs: false,
+          });
           for (const t of result.tabs) {
             const dialog = cdpInput.getDialog(t.tabId);
             if (dialog) t.pendingDialog = dialog;
@@ -404,14 +508,21 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           break;
         case 'tabs_create':
           result = await tabManager.createTab(params);
+          if (result?.tabId) {
+            void notifyOverlay(result.tabId, 'Antigravity · controlling tab');
+          }
           break;
         case 'tabs_close':
           await cdpMonitor.stop(params.tabId);
-          if (params.detachOnly) await cdpInput.detach(params.tabId);
+          if (params.detachOnly) {
+            await cdpInput.detach(params.tabId);
+            chrome.tabs.sendMessage?.(params.tabId, { type: 'agy:overlay-hide' }).catch?.(() => {});
+          }
           result = await tabManager.closeTab(params);
           break;
         case 'navigate':
           result = await tabManager.navigate(params);
+          void notifyOverlay(params.tabId, `Antigravity · ${result.title || 'navigate'}`);
           await maybeRecordGifFrame(params.tabId);
           break;
         case 'resize_window':
@@ -476,6 +587,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
               'MAIN',
               { timeoutMs: JAVASCRIPT_TOOL_TIMEOUT_MS },
             ));
+          result = capJsResult(result);
           await maybeRecordGifFrame(params.tabId);
           break;
         }
@@ -574,6 +686,10 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
   // Synchronously drops every transport so a subsequent connectTransport() starts clean
   // (WebSocket onclose is async, and port.disconnect() never fires its own onDisconnect).
   function resetTransport() {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
     const oldWs = wsSocket;
     wsSocket = null;
     wsAuthenticated = false;
@@ -624,6 +740,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           if (nativePort !== port) return;
           if (!established) {
             established = true;
+            reconnectAttempts = 0;
             clearTimeout(timer);
             connectionStatus = 'connected-native';
             broadcastState();
@@ -637,6 +754,14 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           connectionStatus = 'disconnected';
           broadcastState();
           connectWebSocketFallback();
+          if (established && !wsSocket && !reconnectTimer) {
+            const delayMs = Math.min(5000, 1000 * 2 ** reconnectAttempts);
+            reconnectAttempts = Math.min(reconnectAttempts + 1, 3);
+            reconnectTimer = setTimeout(() => {
+              reconnectTimer = null;
+              if (connectionStatus === 'disconnected') connectTransport();
+            }, delayMs);
+          }
         });
         port.postMessage({ type: 'hello', meta: { extensionVersion: '0.1.0', transport: 'native' } });
         return;
@@ -779,6 +904,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           if (groupId === null || changeInfo.groupId !== groupId) {
             await cdpMonitor.stop(tabId);
             await cdpInput.detach(tabId);
+            chrome.tabs.sendMessage?.(tabId, { type: 'agy:overlay-hide' }).catch?.(() => {});
           }
         })
         .catch(() => {});

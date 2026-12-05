@@ -523,19 +523,21 @@ export class BridgeHub extends EventEmitter {
       }
       this._ipcServer = null;
     }
-    if (this.ipcSocketPath) {
+    let ownsSharedFiles = true;
+    if (this.stateFilePath) {
       try {
-        fs.unlinkSync(this.ipcSocketPath);
+        const current = JSON.parse(fs.readFileSync(this.stateFilePath, 'utf8'));
+        ownsSharedFiles = current.pid === process.pid;
+        if (ownsSharedFiles) {
+          fs.unlinkSync(this.stateFilePath);
+        }
       } catch {
         // ignore
       }
     }
-    if (this.stateFilePath) {
+    if (this.ipcSocketPath && ownsSharedFiles) {
       try {
-        const current = JSON.parse(fs.readFileSync(this.stateFilePath, 'utf8'));
-        if (current.pid === process.pid) {
-          fs.unlinkSync(this.stateFilePath);
-        }
+        fs.unlinkSync(this.ipcSocketPath);
       } catch {
         // ignore
       }

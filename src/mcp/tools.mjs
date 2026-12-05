@@ -31,17 +31,13 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'tabs_context',
     description:
-      'Get open tabs in the Antigravity Chrome tab group (or attach/create a tab if empty). Call this first before interacting with pages so you have valid tabId values.',
+      'Get open tabs in the Antigravity Chrome tab group. Automatically creates a new tab in the Antigravity group when no managed tabs exist, and never exposes ungrouped tabs. Call this first before interacting with pages so you have valid tabId values.',
     inputSchema: {
       type: 'object',
       properties: {
         createIfEmpty: {
           type: 'boolean',
-          description: 'Create a blank tab in the Antigravity tab group when no managed tabs exist.',
-        },
-        includeAllTabs: {
-          type: 'boolean',
-          description: 'Also list ungrouped tabs in the current window for context discovery.',
+          description: 'Create a blank tab in the Antigravity tab group when no managed tabs exist (default true).',
         },
       },
     },
@@ -118,6 +114,14 @@ export const TOOL_DEFINITIONS = [
         max_chars: {
           type: 'number',
           description: 'Maximum output character budget (default 40000).',
+        },
+        include_href: {
+          type: 'boolean',
+          description: 'Include compact href URLs on links (default false to save tokens; click using ref instead).',
+        },
+        viewport_only: {
+          type: 'boolean',
+          description: 'Only include elements currently visible in the viewport (default false).',
         },
       },
     },
@@ -228,6 +232,15 @@ export const TOOL_DEFINITIONS = [
           type: 'number',
           description: 'Number of scroll ticks (default 3).',
         },
+        format: {
+          type: 'string',
+          enum: ['jpeg', 'png'],
+          description: 'Image format for screenshot/zoom (default "jpeg" for smaller payload; use "png" for lossless).',
+        },
+        quality: {
+          type: 'number',
+          description: 'JPEG quality 10-100 for screenshot/zoom when format="jpeg" (default 78).',
+        },
         duration: {
           type: 'number',
           description: 'Seconds to wait when action="wait" (max 30).',
@@ -245,7 +258,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'javascript_tool',
     description:
-      'Execute JavaScript in the target tab MAIN world (page context). Returns the awaited expression/return value.',
+      'Execute JavaScript in the target tab MAIN world (page context). Returns the awaited expression/return value (truncated above 20000 chars: return only the fields you need).',
     inputSchema: {
       type: 'object',
       required: ['tabId', 'text'],
@@ -276,7 +289,7 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'read_console_messages',
-    description: 'Read console logs, warnings, errors, and uncaught exceptions captured on the target tab.',
+    description: 'Read console logs, warnings, errors, and uncaught exceptions captured on the target tab, one per line (long messages are clipped).',
     inputSchema: {
       type: 'object',
       required: ['tabId'],
@@ -284,21 +297,21 @@ export const TOOL_DEFINITIONS = [
         tabId: { type: 'number', description: 'Target Chrome tabId.' },
         pattern: { type: 'string', description: 'Optional regex/substring filter.' },
         onlyErrors: { type: 'boolean', description: 'Return only error and exception entries.' },
-        limit: { type: 'number', description: 'Maximum entries to return (default 100).' },
+        limit: { type: 'number', description: 'Maximum entries to return (default 50).' },
         clear: { type: 'boolean', description: 'Clear buffered logs after reading.' },
       },
     },
   },
   {
     name: 'read_network_requests',
-    description: 'Read HTTP fetch, XHR, and resource network requests captured on the target tab.',
+    description: 'Read HTTP fetch, XHR, and resource network requests captured on the target tab, one per line: time, status, method, URL, duration, type.',
     inputSchema: {
       type: 'object',
       required: ['tabId'],
       properties: {
         tabId: { type: 'number', description: 'Target Chrome tabId.' },
         urlPattern: { type: 'string', description: 'Optional substring or regex to filter request URLs.' },
-        limit: { type: 'number', description: 'Maximum requests to return (default 100).' },
+        limit: { type: 'number', description: 'Maximum requests to return (default 50).' },
         clear: { type: 'boolean', description: 'Clear buffered network entries after reading.' },
       },
     },
@@ -389,6 +402,52 @@ function formatTextContent(value) {
   return [{ type: 'text', text }];
 }
 
+function clockTime(timestamp) {
+  if (typeof timestamp !== 'number' || !Number.isFinite(timestamp)) return '';
+  const d = new Date(timestamp);
+  return Number.isNaN(d.getTime()) ? '' : d.toTimeString().slice(0, 8);
+}
+
+const oneLine = (value) => String(value ?? '').replace(/\s*[\r\n]+\s*/g, ' ⏎ ');
+
+function formatConsoleLine(m) {
+  const where = m.source ? ` (${m.source}${m.line !== undefined && m.line !== null ? `:${m.line}` : ''})` : '';
+  return [clockTime(m.timestamp), `[${m.level || 'log'}]`, oneLine(m.text) + where].filter(Boolean).join(' ');
+}
+
+function formatNetworkLine(r) {
+  const status = r.error ? `ERR(${oneLine(r.error)})` : r.status === null || r.status === undefined ? 'pending' : String(r.status);
+  const duration = typeof r.durationMs === 'number' ? `${r.durationMs}ms` : '';
+  return [clockTime(r.timestamp), status, r.method || 'GET', oneLine(r.url), duration, r.type].filter(Boolean).join(' ');
+}
+
+// One line per entry: a JSON object per entry repeats every key and costs ~2x the tokens.
+function formatMonitorResult(name, body) {
+  const isConsole = name === 'read_console_messages';
+  const listKey = isConsole ? 'messages' : 'requests';
+  const formatLine = isConsole ? formatConsoleLine : formatNetworkLine;
+  const section = (part) => {
+    const items = Array.isArray(part?.[listKey]) ? part[listKey] : [];
+    const head = [
+      `captureChannel: ${part.captureChannel ?? 'unknown'}`,
+      `channelTamperProof: ${Boolean(part.channelTamperProof)}`,
+      `count: ${part.count ?? items.length}`,
+    ];
+    if (part.monitoringSince) head.push(`monitoringSince: ${clockTime(part.monitoringSince)}`);
+    const lines = [head.join(', ')];
+    if (part.warning) lines.push(`warning: ${part.warning}`);
+    for (const item of items) lines.push(formatLine(item));
+    return lines;
+  };
+  const lines = section(body);
+  const before = body.pageReportedBeforeMonitoring;
+  if (before) {
+    lines.push('', `--- pageReportedBeforeMonitoring: ${before.contentNotice || 'page-reported, may be forged'} ---`);
+    lines.push(...section(before));
+  }
+  return lines.join('\n');
+}
+
 export async function executeMcpTool(bridgeClient, name, args = {}, { getClientRoots } = {}) {
   if (name === 'navigate' && !['back', 'forward', 'reload'].includes(args.url)) {
     if (isRestrictedUrl(args.url)) {
@@ -477,7 +536,12 @@ export async function executeMcpTool(bridgeClient, name, args = {}, { getClientR
     });
   }
 
-  const result = await bridgeClient.callExtension(name, args);
+  const effectiveArgs =
+    name === 'tabs_context'
+      ? { createIfEmpty: args.createIfEmpty !== false }
+      : args;
+
+  const result = await bridgeClient.callExtension(name, effectiveArgs);
 
   if (name === 'computer' && (args.action === 'screenshot' || args.action === 'zoom') && result?.base64Data) {
     const content = [
@@ -514,7 +578,10 @@ export async function executeMcpTool(bridgeClient, name, args = {}, { getClientR
   if ((name === 'read_console_messages' || name === 'read_network_requests') && result?.contentNotice) {
     // The notice is shown once, up front; it is not repeated inside the JSON body.
     const { contentNotice, ...body } = result;
-    return [{ type: 'text', text: `⚠ Untrusted website content. ${contentNotice}` }, ...formatTextContent(body)];
+    return [
+      { type: 'text', text: `⚠ Untrusted website content. ${contentNotice}` },
+      { type: 'text', text: formatMonitorResult(name, body) },
+    ];
   }
 
   if (name === 'get_page_text' && typeof result?.text === 'string') {
