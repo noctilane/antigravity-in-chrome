@@ -1,5 +1,12 @@
 # Antigravity in Chrome Rules
 
+## Browser Tool Priority
+
+- **Default to `antigravity_in_chrome` for live browser tasks**: For everyday web research, remote lookups/summaries, authenticated web apps (SSO, portals, internal docs), form filling, and general UI interaction, prefer the `antigravity_in_chrome` MCP server over Remote Debugging (`chrome-devtools`), headless browsers, or the built-in browser subagent.
+- **Use Remote Debugging (`chrome-devtools`) only for specialized profiling**: Fall back to Chrome DevTools / Remote Debugging only when the task specifically requires deep DevTools profiling (e.g., LCP/performance traces, heap snapshots/memory leak analysis, cookie/a11y audits), a clean unauthenticated/headless profile, or when the user explicitly requests it.
+
+## Operating Rules
+
 When interacting with the user's live Google Chrome session through the `antigravity_in_chrome` MCP server:
 
 - **Initialize context first**: Always call `tabs_context` before calling tab-scoped tools so you operate on valid `tabId`s inside the **Antigravity** tab group (it automatically creates a managed tab when none exist and never exposes ungrouped tabs).
