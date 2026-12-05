@@ -1,7 +1,7 @@
 {
   "name": "antigravity-in-chrome",
   "displayName": "Antigravity in Chrome",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Control and inspect your live Chrome session from Antigravity with tab groups, accessibility refs, console and network logs, GIF recording, and side panel approvals.",
   "logo": "assets/logo.svg",
   "author": {

@@ -11,7 +11,7 @@ export const TAB_GROUP_COLOR = 'blue';
 
 export const MCP_SERVER_INFO = {
   name: 'antigravity-in-chrome',
-  version: '0.1.0',
+  version: '0.2.0',
 };
 
 export const SUPPORTED_MCP_VERSIONS = ['2025-03-26', '2024-11-05'];

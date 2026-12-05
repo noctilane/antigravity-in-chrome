@@ -763,7 +763,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
             }, delayMs);
           }
         });
-        port.postMessage({ type: 'hello', meta: { extensionVersion: '0.1.0', transport: 'native' } });
+        port.postMessage({ type: 'hello', meta: { extensionVersion: '0.2.0', transport: 'native' } });
         return;
       } catch {
         nativePort = null;
@@ -819,7 +819,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           authenticated = true;
           wsAuthenticated = true;
           connectionStatus = 'connected-ws';
-          ws.send(JSON.stringify({ type: 'hello', meta: { extensionVersion: '0.1.0', transport: 'ws' } }));
+          ws.send(JSON.stringify({ type: 'hello', meta: { extensionVersion: '0.2.0', transport: 'ws' } }));
           broadcastState();
           return;
         }

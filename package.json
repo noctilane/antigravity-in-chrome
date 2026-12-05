@@ -1,6 +1,6 @@
 {
   "name": "antigravity-in-chrome",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Claude-in-Chrome style browser automation extension, native/WebSocket bridge, MCP server, and skill for Google Antigravity.",
   "type": "module",
   "license": "MIT",
