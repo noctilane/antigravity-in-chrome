@@ -106,8 +106,10 @@ export class DialogOpenedError extends Error {
 }
 
 export class CdpInputController {
-  constructor({ chromeApi, idleDetachMs = 25_000, imageScaler } = {}) {
+  constructor({ chromeApi, idleDetachMs = 25_000, imageScaler, activatePaintDelayMs = 120 } = {}) {
     this.chrome = chromeApi;
+    // A tab that was just brought to the front has no composited frame yet.
+    this.activatePaintDelayMs = activatePaintDelayMs;
     this.imageScaler =
       imageScaler !== undefined
         ? imageScaler
@@ -415,7 +417,8 @@ export class CdpInputController {
     const useJpeg = format === 'jpeg';
     const clampedQuality = Math.min(100, Math.max(10, Math.round(Number(quality) || 78)));
     const tab = await this.chrome.tabs.get(tabId);
-    if (!tab.active) {
+    const justActivated = !tab.active;
+    if (justActivated) {
       await this.chrome.tabs.update(tabId, { active: true });
     }
     const css = (await getCssViewport?.().catch(() => null)) || null;
@@ -449,10 +452,29 @@ export class CdpInputController {
     }
 
     const captureOpts = useJpeg ? { format: 'jpeg', quality: clampedQuality } : { format: 'png' };
-    const dataUrl = await this.chrome.tabs.captureVisibleTab(tab.windowId, captureOpts);
-    const detectedMime = /^data:(image\/(?:png|jpeg));base64,/i.exec(dataUrl)?.[1]?.toLowerCase();
-    const mimeType = detectedMime || (useJpeg ? 'image/jpeg' : 'image/png');
-    let base64Data = dataUrl.replace(/^data:image\/\w+;base64,/, '');
+    if (justActivated && this.activatePaintDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, this.activatePaintDelayMs));
+    }
+    let mimeType = useJpeg ? 'image/jpeg' : 'image/png';
+    let base64Data;
+    try {
+      const dataUrl = await this.chrome.tabs.captureVisibleTab(tab.windowId, captureOpts);
+      mimeType = /^data:(image\/(?:png|jpeg));base64,/i.exec(dataUrl)?.[1]?.toLowerCase() || mimeType;
+      base64Data = dataUrl.replace(/^data:image\/\w+;base64,/, '');
+    } catch (captureErr) {
+      // captureVisibleTab reads back the window's on-screen surface, which fails
+      // ("image readback failed") when the window is occluded, minimized or in the
+      // background. The debugger renders the tab itself, so it still works there.
+      if (!this.chrome.debugger) throw captureErr;
+      let shot;
+      try {
+        shot = await this.sendCdp(tabId, 'Page.captureScreenshot', captureOpts);
+      } catch (cdpErr) {
+        throw new Error(`${captureErr?.message || captureErr} (debugger capture also failed: ${cdpErr?.message || cdpErr})`);
+      }
+      if (typeof shot?.data !== 'string' || !shot.data) throw captureErr;
+      base64Data = shot.data;
+    }
     let size = imageSize(base64Data, mimeType);
     if (size && size.width > viewportWidth * 1.01 && this.imageScaler) {
       try {

@@ -152,7 +152,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
 
   const permissions = new PermissionController({ storage, onStateChange: broadcastState });
   const tabManager = new TabGroupManager({ chromeApi: chrome });
-  const cdpInput = new CdpInputController({ chromeApi: chrome, imageScaler });
+  const cdpInput = new CdpInputController({ chromeApi: chrome, imageScaler, activatePaintDelayMs: timeouts.activatePaintMs });
   const cdpMonitor = new CdpMonitor({ chromeApi: chrome, cdpInput });
 
   // channelTamperProof describes the *capture path* only. Log text and URLs are always

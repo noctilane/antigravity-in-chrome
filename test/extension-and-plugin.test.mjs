@@ -995,3 +995,64 @@ test('Background tab loads settle on DOM readiness even when "complete" never ar
   mock.api.scripting.executeScript = async () => [{ result: 'loading' }];
   assert.equal(await tm._isDomInteractive(created.tabId), false);
 });
+
+test('Screenshots fall back to CDP capture when captureVisibleTab fails (occluded/background window)', async () => {
+  const mock = createMockChrome();
+  const scaled = [];
+  const runtime = createExtensionRuntime({
+    chromeApi: mock.api,
+    timeouts: { activatePaintMs: 0 },
+    imageScaler: async (b64, w, h, opts) => {
+      scaled.push([w, h, opts.mimeType]);
+      return b64;
+    },
+  });
+  await runtime.init();
+  const { tabId } = await runtime.dispatchCommand('tabs_create', { url: 'https://github.com/trending', active: false });
+  assert.equal(mock.tabsMap.get(tabId).active, false);
+
+  let visibleCalls = 0;
+  mock.api.tabs.captureVisibleTab = async () => {
+    visibleCalls++;
+    throw new Error('Failed to capture tab: image readback failed');
+  };
+  const captures = () => mock.cdpCalls.filter((c) => c.method === 'Page.captureScreenshot');
+
+  // JPEG (the default for the screenshot action): format/quality are forwarded, no clip
+  const jpeg = await runtime.dispatchCommand('computer', { tabId, action: 'screenshot', quality: 55 });
+  assert.equal(visibleCalls, 1);
+  assert.equal(mock.tabsMap.get(tabId).active, true); // the tab was still brought to the front
+  assert.deepEqual(captures().at(-1).params, { format: 'jpeg', quality: 55 });
+  assert.equal(jpeg.mimeType, 'image/jpeg');
+  assert.ok(jpeg.base64Data.length > 0);
+  // Same result shape as the normal path: 16px image vs 1280px viewport
+  assert.equal(jpeg.imageWidth, 16);
+  assert.equal(jpeg.viewportWidth, 1280);
+  assert.equal(jpeg.coordinateScale, Math.round((16 / 1280) * 1000) / 1000);
+
+  // PNG path, as used by gif_creator frames
+  await runtime.dispatchCommand('gif_creator', { tabId, action: 'start_recording' });
+  assert.deepEqual(captures().at(-1).params, { format: 'png' });
+  const exported = await runtime.dispatchCommand('gif_creator', { tabId, action: 'export' });
+  assert.equal(exported.frames.length, 1);
+
+  // Retina: a device-pixel CDP image is downscaled exactly like a captureVisibleTab one
+  const origGet = mock.api.tabs.get;
+  mock.api.tabs.get = async (id) => ({ ...(await origGet(id)), width: 8, height: 8 });
+  const retina = await runtime.dispatchCommand('computer', { tabId, action: 'screenshot', format: 'png' });
+  assert.deepEqual(scaled.at(-1), [8, 8, 'image/png']);
+  assert.equal(retina.mimeType, 'image/png');
+  mock.api.tabs.get = origGet;
+
+  // Both paths failing reports the original error plus the fallback failure
+  const origSend = mock.api.debugger.sendCommand;
+  mock.api.debugger.sendCommand = async (target, method, params) => {
+    if (method === 'Page.captureScreenshot') throw new Error('Target closed');
+    return origSend(target, method, params);
+  };
+  await assert.rejects(
+    runtime.dispatchCommand('computer', { tabId, action: 'screenshot' }),
+    /image readback failed.*debugger capture also failed: Target closed/,
+  );
+  await runtime.cdpInput.detachAll();
+});
