@@ -154,6 +154,56 @@
           background: rgba(239, 68, 68, 0.55);
           color: #ffffff;
         }
+        .prompt-card {
+          position: fixed;
+          left: 50%;
+          bottom: 64px;
+          transform: translateX(-50%);
+          max-width: min(460px, calc(100vw - 32px));
+          padding: 14px 16px;
+          border-radius: 14px;
+          background: linear-gradient(135deg, rgba(15, 23, 42, 0.96), rgba(30, 41, 59, 0.96));
+          backdrop-filter: blur(14px);
+          -webkit-backdrop-filter: blur(14px);
+          color: #f8fafc;
+          font: 500 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+          box-shadow:
+            0 16px 36px rgba(2, 6, 23, 0.6),
+            0 0 0 1px rgba(56, 189, 248, 0.65);
+          pointer-events: auto;
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+        }
+        .prompt-text {
+          white-space: pre-wrap;
+          word-break: break-word;
+        }
+        .prompt-actions {
+          display: flex;
+          justify-content: flex-end;
+          gap: 8px;
+        }
+        .prompt-btn-continue {
+          background: rgba(56, 189, 248, 0.25);
+          border: 1px solid rgba(56, 189, 248, 0.7);
+          color: #e0f2fe;
+          padding: 5px 14px;
+        }
+        .prompt-btn-continue:hover {
+          background: rgba(56, 189, 248, 0.5);
+          color: #ffffff;
+        }
+        .prompt-btn-cancel {
+          background: rgba(148, 163, 184, 0.2);
+          border: 1px solid rgba(148, 163, 184, 0.45);
+          color: #e2e8f0;
+          padding: 5px 14px;
+        }
+        .prompt-btn-cancel:hover {
+          background: rgba(148, 163, 184, 0.4);
+          color: #ffffff;
+        }
         @media (prefers-reduced-motion: reduce) {
           .border-ring, .glow, .beacon::before {
             animation: none;
@@ -208,6 +258,69 @@
     }
   }
 
+  function clearPrompt(doc = globalScope.document) {
+    const host = doc?.getElementById(HOST_ID);
+    const shadow = host ? shadowRoots.get(host) : null;
+    shadow?.querySelector('.prompt-card')?.remove();
+  }
+
+  function showPrompt({ requestId, message: promptText } = {}, doc = globalScope.document) {
+    if (!doc) return;
+    if (hideTimer) {
+      clearTimeout(hideTimer);
+      hideTimer = null;
+    }
+    if (removeTimer) {
+      clearTimeout(removeTimer);
+      removeTimer = null;
+    }
+    const host = ensureHost(doc);
+    const shadow = shadowRoots.get(host);
+    const root = shadow?.querySelector('.root');
+    if (!root) return;
+    root.classList?.remove('hiding');
+    shadow.querySelector('.prompt-card')?.remove();
+
+    const card = doc.createElement('div');
+    card.className = 'prompt-card';
+    const textEl = doc.createElement('div');
+    textEl.className = 'prompt-text';
+    textEl.textContent = String(promptText || 'Action required in this tab.');
+    const actions = doc.createElement('div');
+    actions.className = 'prompt-actions';
+
+    const respond = (action) => {
+      clearPrompt(doc);
+      try {
+        globalScope.chrome?.runtime?.sendMessage({
+          type: 'agy:user-action-response',
+          requestId,
+          action,
+        });
+      } catch {
+        // ignore if extension context invalidated
+      }
+    };
+
+    const cancelBtn = doc.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'prompt-btn-cancel';
+    cancelBtn.textContent = msg('btnCancel', 'Cancel');
+    cancelBtn.addEventListener('click', () => respond('cancel'));
+
+    const continueBtn = doc.createElement('button');
+    continueBtn.type = 'button';
+    continueBtn.className = 'prompt-btn-continue';
+    continueBtn.textContent = msg('btnContinue', 'Continue');
+    continueBtn.addEventListener('click', () => respond('continue'));
+
+    actions.appendChild(cancelBtn);
+    actions.appendChild(continueBtn);
+    card.appendChild(textEl);
+    card.appendChild(actions);
+    root.appendChild(card);
+  }
+
   function hide(doc = globalScope.document) {
     if (hideTimer) {
       clearTimeout(hideTimer);
@@ -257,13 +370,17 @@
     return hideIt;
   }
 
-  globalScope.__agyOverlay = { show, hide, suspend, resume };
+  globalScope.__agyOverlay = { show, hide, suspend, resume, showPrompt, clearPrompt };
 
   globalScope.chrome?.runtime?.onMessage?.addListener((msg, _sender, sendResponse) => {
     if (msg?.type === 'agy:overlay-show') {
       show(msg.label, msg.autoHideMs);
     } else if (msg?.type === 'agy:overlay-hide') {
       hide();
+    } else if (msg?.type === 'agy:overlay-prompt') {
+      showPrompt({ requestId: msg.requestId, message: msg.message });
+    } else if (msg?.type === 'agy:overlay-prompt-clear') {
+      clearPrompt();
     } else if (msg?.type === 'agy:overlay-resume') {
       resume();
     } else if (msg?.type === 'agy:overlay-suspend') {

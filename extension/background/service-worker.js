@@ -255,6 +255,23 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       .slice(0, max);
   }
 
+  const pendingUserActions = new Map(); // requestId -> { tabId, resolve, timer }
+
+  function resolvePendingUserAction(requestId, status) {
+    const entry = pendingUserActions.get(requestId);
+    if (!entry) return false;
+    pendingUserActions.delete(requestId);
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.resolve(status);
+    return true;
+  }
+
+  function resolvePendingUserActionsForTab(tabId, status) {
+    for (const [id, entry] of [...pendingUserActions.entries()]) {
+      if (entry.tabId === tabId) resolvePendingUserAction(id, status);
+    }
+  }
+
   let shortcuts = [];
   let wsPort = DEFAULT_WS_PORT;
   let browserId = null;
@@ -1643,6 +1660,33 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           }
           throw new Error(`Unsupported downloads action: ${action}`);
         }
+        case 'request_user_action': {
+          const tabId = params.tabId;
+          const message = String(params.message || '').trim();
+          if (!message) throw new Error('request_user_action requires a non-empty message');
+          const timeoutMs = Math.min(300_000, Math.max(1_000, Number(params.timeout_ms) || 120_000));
+          const requestId = `ua_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+          const startedWait = Date.now();
+          if (params.focus_window !== false) {
+            await tabManager.setTabFocus({ tabId, focusWindow: true }).catch(() => {});
+          }
+          const status = await new Promise((resolve) => {
+            const timer = setTimeout(() => resolvePendingUserAction(requestId, 'timed_out'), timeoutMs);
+            pendingUserActions.set(requestId, { tabId, resolve, timer });
+            chrome.tabs
+              ?.sendMessage?.(tabId, { type: 'agy:overlay-prompt', requestId, message })
+              ?.catch?.(() => {});
+          }).finally(() => {
+            chrome.tabs?.sendMessage?.(tabId, { type: 'agy:overlay-prompt-clear' })?.catch?.(() => {});
+          });
+          result = {
+            status,
+            requestId,
+            tabId,
+            elapsedMs: Date.now() - startedWait,
+          };
+          break;
+        }
         case 'upload_image': {
           const { frameId: upFrameId, innerRef: upInnerRef } = params.ref
             ? parseFrameRef(params.ref)
@@ -2307,6 +2351,9 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     stoppedByUser = true;
     await latchStorage?.set?.({ stoppedByUser: true });
     uploads.clear();
+    for (const id of [...pendingUserActions.keys()]) {
+      resolvePendingUserAction(id, 'stopped');
+    }
     permissions.rejectAll('Stopped by user');
     cdpMonitor.stopAll();
     await cdpInput.detachAll();
@@ -2360,6 +2407,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     });
 
     chrome.tabs?.onRemoved?.addListener?.((tabId) => {
+      resolvePendingUserActionsForTab(tabId, 'tab_closed');
       tabManager.handleTabRemoved(tabId);
       tabConfigs.delete(tabId);
       tabRngs.delete(tabId);
@@ -2431,6 +2479,15 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
               }
             })
             .catch(() => {});
+          return false;
+        }
+        if (msg?.type === 'agy:user-action-response') {
+          const entry = pendingUserActions.get(msg.requestId);
+          if (entry && entry.tabId === sender.tab.id) {
+            const action = msg.action === 'continue' ? 'continued' : 'cancelled';
+            resolvePendingUserAction(msg.requestId, action);
+            sendResponse?.({ ok: true });
+          }
           return false;
         }
         if (msg?.type !== 'agy:user-stop') return false;

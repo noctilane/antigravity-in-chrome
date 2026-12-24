@@ -187,5 +187,11 @@
   },
   "btnAddNote": {
     "message": "メモ追加"
+  },
+  "btnContinue": {
+    "message": "続行"
+  },
+  "btnCancel": {
+    "message": "キャンセル"
   }
 }

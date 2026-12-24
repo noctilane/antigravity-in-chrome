@@ -755,6 +755,21 @@ export const TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    name: 'request_user_action',
+    description:
+      'Pause automation and ask the human user to complete a manual step (e.g., login, 2FA, payment, or confirmation) in the target tab. Shows a Continue/Cancel card in the extension overlay and waits until the user responds or times out.',
+    inputSchema: {
+      type: 'object',
+      required: ['tabId', 'message'],
+      properties: {
+        tabId: { type: 'number', description: 'Target Chrome tabId.' },
+        message: { type: 'string', description: 'Short instruction explaining what the user should do.' },
+        timeout_ms: { type: 'number', description: 'Max wait time in ms (default 120000, max 300000).' },
+        focus_window: { type: 'boolean', description: 'Bring the tab and window to focus (default true).' },
+      },
+    },
+  },
 ];
 
 // Compact JSON: pretty-printing costs the model 30-50% more tokens for the same data.

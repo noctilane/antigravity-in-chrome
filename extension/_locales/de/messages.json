@@ -187,5 +187,11 @@
   },
   "btnAddNote": {
     "message": "Notiz hinzufügen"
+  },
+  "btnContinue": {
+    "message": "Weiter"
+  },
+  "btnCancel": {
+    "message": "Abbrechen"
   }
 }
