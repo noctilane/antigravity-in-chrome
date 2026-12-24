@@ -4,7 +4,7 @@
 
 [문서 사이트 및 인터랙티브 도구 탐색기 →](https://noctilane.github.io/antigravity-in-chrome/?lang=ko)
 
-Google Antigravity가 사용자의 실제 Chromium 브라우저를 읽고 조작할 수 있게 해 줍니다. Claude in Chrome과 같은 역할입니다. Chrome 확장 프로그램(Manifest V3), 로컬 브리지, MCP 서버, Antigravity 플러그인과 스킬로 구성됩니다.
+Google Antigravity가 로컬 브리지를 통해 사용자의 실제 Chromium 브라우저를 직접 읽고 조작할 수 있게 해 줍니다. Chrome 확장 프로그램(Manifest V3), 네이티브/WebSocket 브리지, 34개 도구의 MCP 서버, Antigravity 플러그인과 스킬로 구성됩니다.
 
 평소 쓰는 브라우저 프로필 안에서 동작하므로 로그인과 쿠키를 그대로 쓸 수 있습니다. 에이전트는 파란색 **Antigravity** 탭 그룹 안의 탭만 다룰 수 있으며, CDP 포커스 에뮬레이션을 통해 사용자의 활성 탭이나 창 포커스를 빼앗지 않고 백그라운드 탭을 제어합니다.
 

@@ -10,6 +10,8 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 export function installAntigravityPlugin({
   pluginsRoot = path.join(os.homedir(), '.gemini', 'config', 'plugins'),
   uninstall = false,
+  platform = process.platform,
+  symlinkSync = fs.symlinkSync,
 } = {}) {
   const dest = path.join(pluginsRoot, 'antigravity-in-chrome');
   if (uninstall) {
@@ -19,10 +21,12 @@ export function installAntigravityPlugin({
 
   fs.mkdirSync(pluginsRoot, { recursive: true });
   fs.rmSync(dest, { recursive: true, force: true });
-  fs.symlinkSync(REPO_ROOT, dest, 'dir');
+  const linkType = platform === 'win32' ? 'junction' : 'dir';
+  symlinkSync(REPO_ROOT, dest, linkType);
   return {
     installed: true,
     path: dest,
+    linkType,
     customizationUri: 'customization://antigravity-in-chrome',
   };
 }

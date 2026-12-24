@@ -114,7 +114,9 @@ test('Bridge auth helpers recognise loopback peers and Host headers', () => {
   const key = loadOrCreatePairingKey(keyPath);
   assert.match(key, /^[0-9a-f]{64}$/);
   assert.equal(loadOrCreatePairingKey(keyPath), key);
-  assert.equal(fs.statSync(keyPath).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(keyPath).mode & 0o777, 0o600);
+  }
   assert.notEqual(loadOrCreatePairingKey(keyPath, { rotate: true }), key);
 });
 
