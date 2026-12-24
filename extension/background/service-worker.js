@@ -154,6 +154,62 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     return { received: index + 1, total };
   }
 
+  // A drop-zone upload takes two bridge calls (CDP attempt, then the chunked fallback). The user
+  // approves the first; this one-time grant lets the retry of that same upload through without
+  // a second identical card. Bound to tab, target, file names and the page's host; single use.
+  const UPLOAD_FALLBACK_GRANT_TTL_MS = 120_000;
+  const uploadFallbackGrants = new Map(); // grant -> { key, tabHost, frameHost, expiresAt }
+
+  function hostOfUrl(url) {
+    try {
+      return new URL(url).hostname.toLowerCase();
+    } catch {
+      return '';
+    }
+  }
+
+  function uploadGrantKey(params) {
+    let names;
+    if (Array.isArray(params.fileNames) && params.fileNames.length) {
+      names = params.fileNames.map(String);
+    } else if (Array.isArray(params.files)) {
+      names = params.files.map((f) => (typeof f === 'string' ? baseName(f) : String(f?.fileName ?? '')));
+    } else if (Array.isArray(params.uploadIds)) {
+      names = params.uploadIds.map((entry) => String((entry && typeof entry === 'object' ? entry.fileName : '') || ''));
+    } else {
+      names = [String(params.fileName || '')];
+    }
+    return JSON.stringify([Number(params.tabId), params.ref ?? null, params.coordinate ?? null, names]);
+  }
+
+  function issueUploadFallbackGrant(params, tabUrl, frameUrl = '') {
+    const now = Date.now();
+    for (const [id, grant] of uploadFallbackGrants) {
+      if (grant.expiresAt <= now) uploadFallbackGrants.delete(id);
+    }
+    while (uploadFallbackGrants.size >= 32) {
+      uploadFallbackGrants.delete(uploadFallbackGrants.keys().next().value);
+    }
+    const id = `ufg_${crypto.randomUUID()}`;
+    uploadFallbackGrants.set(id, {
+      key: uploadGrantKey(params),
+      tabHost: hostOfUrl(tabUrl),
+      frameHost: frameUrl ? hostOfUrl(frameUrl) : '',
+      expiresAt: now + UPLOAD_FALLBACK_GRANT_TTL_MS,
+    });
+    return id;
+  }
+
+  function takeUploadFallbackGrant(grantId, params, tabUrl) {
+    if (typeof grantId !== 'string') return null;
+    const grant = uploadFallbackGrants.get(grantId);
+    if (!grant) return null;
+    uploadFallbackGrants.delete(grantId);
+    if (grant.expiresAt <= Date.now()) return null;
+    if (grant.key !== uploadGrantKey(params) || grant.tabHost !== hostOfUrl(tabUrl)) return null;
+    return grant;
+  }
+
   function takeUpload(uploadId) {
     const u = uploads.get(uploadId);
     uploads.delete(uploadId);
@@ -599,6 +655,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       stoppedByUser,
       permissionMode: permissions.mode,
       allowedDomains: [...permissions.allowedDomains],
+      blockedDomains: [...permissions.blockedDomains],
       pendingApprovals: permissions.listPending(),
       activityLog: activityLog.slice(0, 25),
       shortcuts,
@@ -891,7 +948,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
 
   // Fails closed: an iframe whose URL cannot be established (busy, gone, unscriptable) is never
   // acted on, otherwise a slow frame from a blocked domain would skip the check entirely.
-  async function assertFramePermission(tabId, frameId, method, params, knownUrl = '') {
+  async function assertFramePermission(tabId, frameId, method, params, knownUrl = '', { signal, preApprovedHost } = {}) {
     if (!frameId) return '';
     let frameUrl = knownUrl && !/^about:/i.test(knownUrl) ? knownUrl : '';
     if (!frameUrl) {
@@ -904,7 +961,14 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         `Blocked action "${method}" on iframe (frame ${frameId}): its URL could not be verified, so domain permissions cannot be checked. The frame may be busy or gone; call read_page again and retry.`,
       );
     }
-    await permissions.check({ method, params, tabUrl: frameUrl });
+    // `signal` keeps a pending approval for the frame's domain cancellable like the tab-level one.
+    await permissions.check({
+      method,
+      params,
+      tabUrl: frameUrl,
+      signal,
+      preApproved: Boolean(preApprovedHost) && preApprovedHost === hostOfUrl(frameUrl),
+    });
     return frameUrl;
   }
 
@@ -1343,7 +1407,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       : { ...base, scrolled: false, scrollTarget: 'window', scrollDelta: { x: 0, y: 0 }, ...windowReach };
   }
 
-  async function handleComputer(params) {
+  async function handleComputer(params, { signal } = {}) {
     const { tabId, action } = params;
 
     if (action === 'screenshot' || action === 'zoom') {
@@ -1353,14 +1417,14 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       if (action === 'screenshot' && params.ref) {
         const { frameId, innerRef } = parseFrameRef(params.ref);
         if (frameId !== 0) {
-          await assertFramePermission(tabId, frameId, 'computer', params);
+          await assertFramePermission(tabId, frameId, 'computer', params, '', { signal });
         }
         const located = await callAgent(tabId, 'locatePoint', { ref: innerRef }, { frameId });
         if (!located?.rect || located.found === false) {
           throw new Error(`Element "${params.ref}" not found for screenshot`);
         }
         if (frameId !== 0 && located.frameUrl) {
-          await assertFramePermission(tabId, frameId, 'computer', params, located.frameUrl);
+          await assertFramePermission(tabId, frameId, 'computer', params, located.frameUrl, { signal });
         }
         let offX = 0;
         let offY = 0;
@@ -1426,11 +1490,11 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         }
       });
     }
-    if (action === 'type' || action === 'key') return performComputerInput(params);
-    return withOverlaySuspended(tabId, { hide: false }, () => performComputerInput(params));
+    if (action === 'type' || action === 'key') return performComputerInput(params, { signal });
+    return withOverlaySuspended(tabId, { hide: false }, () => performComputerInput(params, { signal }));
   }
 
-  async function performComputerInput(params) {
+  async function performComputerInput(params, { signal } = {}) {
     const { tabId, action, ref, coordinate, start_coordinate, text, modifiers, scroll_direction, scroll_amount, repeat } = params;
     const { frameId, innerRef } = ref ? parseFrameRef(ref) : { frameId: 0, innerRef: ref };
     const agentParams = ref ? { ...params, ref: innerRef } : params;
@@ -1442,12 +1506,12 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     let frameOffset = { x: 0, y: 0, resolved: true };
     if (ref) {
       if (frameId !== 0) {
-        await assertFramePermission(tabId, frameId, 'computer', params);
+        await assertFramePermission(tabId, frameId, 'computer', params, '', { signal });
       }
       located = await callAgent(tabId, 'locatePoint', { ref: innerRef, coordinate }, { frameId });
       if (located) {
         if (frameId !== 0 && located.frameUrl) {
-          await assertFramePermission(tabId, frameId, 'computer', params, located.frameUrl);
+          await assertFramePermission(tabId, frameId, 'computer', params, located.frameUrl, { signal });
         }
         if (frameId !== 0) {
           frameOffset = await getFrameOffset(tabId, frameId, located.frameUrl || '');
@@ -1722,12 +1786,30 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     throw new Error(`Unsupported computer action: ${action}`);
   }
 
-  async function dispatchCommand(method, params = {}) {
+  function sleepWithSignal(ms, signal) {
+    if (signal?.aborted) return Promise.resolve();
+    return new Promise((resolve) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener?.('abort', onAbort);
+        resolve();
+      }, ms);
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  async function dispatchCommand(method, params = {}, { signal } = {}) {
     // Transport-level staging for upload_image: no page access, so no permission prompt per chunk.
     if (stoppedByUser) {
       throw new Error(
         'Stopped by the user in Chrome. Do not retry: ask the user how to proceed (they can click Resume in the Antigravity side panel).',
       );
+    }
+    if (signal?.aborted) {
+      throw new Error(`Cancelled "${method}"`);
     }
     if (method === 'upload_chunk') return storeUploadChunk(params);
     const started = Date.now();
@@ -1738,7 +1820,14 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         tabUrl = tab.url || '';
       }
 
-      await permissions.check({ method, params, tabUrl });
+      let uploadGrant = null;
+      if (method === 'upload_image' && params.fallbackGrant !== undefined) {
+        const { fallbackGrant, ...withoutGrant } = params;
+        params = withoutGrant;
+        uploadGrant = takeUploadFallbackGrant(fallbackGrant, params, tabUrl);
+      }
+
+      await permissions.check({ method, params, tabUrl, signal, preApproved: Boolean(uploadGrant) });
 
       const AGENT_INTERACTION_METHODS = new Set([
         'computer',
@@ -1833,7 +1922,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           if (params.ref_id) {
             const { frameId, innerRef } = parseFrameRef(params.ref_id);
             if (frameId !== 0) {
-              await assertFramePermission(params.tabId, frameId, 'read_page', params);
+              await assertFramePermission(params.tabId, frameId, 'read_page', params, '', { signal });
             }
             const raw = await callAgent(params.tabId, 'readPage', { ...params, ref_id: innerRef }, { frameId });
             // Re-check after the read in case the frame navigated since the permission check above.
@@ -1930,7 +2019,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         case 'form_input': {
           const { frameId, innerRef } = parseFrameRef(params.ref);
           if (frameId !== 0) {
-            await assertFramePermission(params.tabId, frameId, 'form_input', params);
+            await assertFramePermission(params.tabId, frameId, 'form_input', params, '', { signal });
           }
           const raw = await callAgent(params.tabId, 'formInput', { ...params, ref: innerRef }, { frameId });
           result = frameId ? { ...raw, ref: params.ref, frameId } : raw;
@@ -1938,7 +2027,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           break;
         }
         case 'computer':
-          result = await handleComputer(params);
+          result = await handleComputer(params, { signal });
           if (params.action !== 'screenshot' && params.action !== 'zoom') {
             await maybeRecordGifFrame(params.tabId);
           }
@@ -2052,6 +2141,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
 
           while (Date.now() <= deadline) {
             if (stoppedByUser) throw new Error('Stopped by user during wait_for');
+            if (signal?.aborted) throw new Error('Cancelled during wait_for');
             const tab = await chrome.tabs.get(tabId).catch(() => null);
             const currentUrl = tab?.url || '';
             const urlOk = !url_includes || currentUrl.includes(String(url_includes));
@@ -2128,7 +2218,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
             }
             const remaining = deadline - Date.now();
             if (remaining <= 0) break;
-            await new Promise((r) => setTimeout(r, Math.min(stepMs, remaining)));
+            await sleepWithSignal(Math.min(stepMs, remaining), signal);
           }
 
           result = {
@@ -2173,6 +2263,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
             let matched = null;
             while (Date.now() <= deadline) {
               if (stoppedByUser) throw new Error('Stopped by user during downloads wait');
+              if (signal?.aborted) throw new Error('Cancelled during downloads wait');
               if (targetId !== null) {
                 // Attribution of a brand-new download is asynchronous: keep polling until it is the agent's.
                 matched = sessionDownloadIds.has(targetId) ? await refreshDownloadItem(targetId) : null;
@@ -2186,7 +2277,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
               }
               const remaining = deadline - Date.now();
               if (remaining <= 0) break;
-              await new Promise((r) => setTimeout(r, Math.min(150, remaining)));
+              await sleepWithSignal(Math.min(150, remaining), signal);
             }
             const done = Boolean(matched && matched.state === 'complete');
             const failed = Boolean(matched && matched.state === 'interrupted');
@@ -2216,19 +2307,27 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           const tabId = params.tabId;
           const message = String(params.message || '').trim();
           if (!message) throw new Error('request_user_action requires a non-empty message');
+          if (signal?.aborted) throw new Error('Cancelled during request_user_action');
           const timeoutMs = Math.min(300_000, Math.max(1_000, Number(params.timeout_ms) || 120_000));
           const requestId = `ua_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
           const startedWait = Date.now();
           if (params.focus_window !== false) {
             await tabManager.setTabFocus({ tabId, focus_window: true }).catch(() => {});
           }
+          // A cancel that arrived while the window was being focused would otherwise be missed:
+          // an abort listener added after the fact never fires.
+          if (signal?.aborted) throw new Error('Cancelled during request_user_action');
+          const onAbort = () => resolvePendingUserAction(requestId, 'cancelled');
+          if (signal) signal.addEventListener('abort', onAbort, { once: true });
           const status = await new Promise((resolve) => {
             const timer = setTimeout(() => resolvePendingUserAction(requestId, 'timed_out'), timeoutMs);
             pendingUserActions.set(requestId, { tabId, message, resolve, timer });
             void deliverUserActionPrompt(requestId);
           }).finally(() => {
+            signal?.removeEventListener?.('abort', onAbort);
             chrome.tabs?.sendMessage?.(tabId, { type: 'agy:overlay-prompt-clear' })?.catch?.(() => {});
           });
+          if (signal?.aborted) throw new Error('Cancelled during request_user_action');
           result = {
             status,
             requestId,
@@ -2270,8 +2369,12 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           const { frameId: upFrameId, innerRef: upInnerRef } = params.ref
             ? parseFrameRef(params.ref)
             : { frameId: 0, innerRef: params.ref };
+          let upFrameUrl = '';
           if (upFrameId !== 0) {
-            await assertFramePermission(params.tabId, upFrameId, 'upload_image', params);
+            upFrameUrl = await assertFramePermission(params.tabId, upFrameId, 'upload_image', params, '', {
+              signal,
+              preApprovedHost: uploadGrant?.frameHost,
+            });
           }
           const upParams = params.ref ? { ...params, ref: upInnerRef } : params;
           if (Array.isArray(upParams.files) && upParams.files.every((f) => typeof f === 'string')) {
@@ -2291,6 +2394,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
                 uploaded: false,
                 needsFallback: true,
                 reason: target?.found ? 'dropzone' : 'not-found',
+                fallbackGrant: issueUploadFallbackGrant(params, tabUrl, upFrameUrl),
               };
               break;
             }
@@ -2313,6 +2417,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
                 uploaded: false,
                 needsFallback: true,
                 reason: err?.message || String(err),
+                fallbackGrant: issueUploadFallbackGrant(params, tabUrl, upFrameUrl),
               };
             } finally {
               await callAgent(upParams.tabId, 'clearFileTarget', { marker }, { frameId: upFrameId }).catch(() => {});
@@ -2706,13 +2811,35 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     }
   }
 
+  const activeCommandControllers = new Map();
+
   async function onIncomingBridgeMessage(msg) {
-    if (!msg || msg.type !== 'command') return;
+    if (!msg) return;
+    if (msg.type === 'cancel') {
+      const controller = msg.id !== undefined ? activeCommandControllers.get(msg.id) : null;
+      if (controller && !controller.signal.aborted) {
+        controller.abort(new Error('Cancelled by client'));
+      }
+      return;
+    }
+    if (msg.type !== 'command') return;
+    const controller = new AbortController();
+    if (msg.id !== undefined) {
+      activeCommandControllers.set(msg.id, controller);
+    }
     try {
-      const result = await dispatchCommand(msg.method, msg.params || {});
-      sendBridgePayload({ id: msg.id, result });
+      const result = await dispatchCommand(msg.method, msg.params || {}, { signal: controller.signal });
+      if (!controller.signal.aborted) {
+        sendBridgePayload({ id: msg.id, result });
+      }
     } catch (err) {
-      sendBridgePayload({ id: msg.id, error: { message: err.message || String(err) } });
+      if (!controller.signal.aborted) {
+        sendBridgePayload({ id: msg.id, error: { message: err.message || String(err) } });
+      }
+    } finally {
+      if (msg.id !== undefined) {
+        activeCommandControllers.delete(msg.id);
+      }
     }
   }
 
@@ -3107,6 +3234,16 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
             return { ok: true };
           case 'agy:resolve-approval':
             await permissions.resolveApproval(msg.id, msg.decision);
+            return { ok: true };
+          case 'agy:revoke-allowed-domain':
+            await permissions.revokeAllowedDomain(msg.domain);
+            return { ok: true };
+          case 'agy:block-domain': {
+            const domain = await permissions.blockDomain(msg.domain);
+            return { ok: true, domain };
+          }
+          case 'agy:unblock-domain':
+            await permissions.unblockDomain(msg.domain);
             return { ok: true };
           case 'agy:save-shortcuts':
             shortcuts = Array.isArray(msg.shortcuts) ? msg.shortcuts : [];

@@ -823,6 +823,52 @@ export const TOOL_DEFINITIONS = [
   },
 ];
 
+// MCP 2025-03-26 ToolAnnotations for client UI hints and read-only safety classification.
+export const TOOL_ANNOTATIONS = {
+  // Hints describe the worst case of a tool: tabs_context opens a tab unless createIfEmpty is false,
+  // and the export tools overwrite an existing file at outputPath.
+  tabs_context: { title: 'List Managed Tabs', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  tabs_create: { title: 'Create Managed Tab', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  tabs_close: { title: 'Close or Detach Tab', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  navigate: { title: 'Navigate Tab', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  read_page: { title: 'Read Accessibility Tree', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  find: { title: 'Find Page Elements', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  get_page_text: { title: 'Extract Page Text', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  form_input: { title: 'Fill Form Input', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  computer: { title: 'Browser Input & Capture', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  javascript_tool: { title: 'Execute Page JavaScript', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  handle_dialog: { title: 'Handle Page Dialog', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  read_console_messages: { title: 'Read Console Logs', readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  read_network_requests: { title: 'Read Network Requests', readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  resize_window: { title: 'Resize Browser Window', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  upload_image: { title: 'Upload Workspace File', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  gif_creator: { title: 'Record & Export GIF', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  shortcuts_list: { title: 'List Saved Shortcuts', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  shortcuts_execute: { title: 'Run Saved Shortcut', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  set_tab_focus: { title: 'Focus Managed Tab', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  update_plan: { title: 'Update Session Plan', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  debug: { title: 'Inspect Extension Diagnostics', readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  debug_timings: { title: 'Read Command Timings', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  get_config: { title: 'Read Automation Config', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  set_config: { title: 'Update Automation Config', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  switch_browser: { title: 'Switch Target Browser', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  execute_code: { title: 'Run Sandboxed Code Batch', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  audit_replay: { title: 'Inspect or Export Audit Replay', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  demo_recorder: { title: 'Record User Demonstration', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  wait_for: { title: 'Wait for Page Condition', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  downloads: { title: 'Manage Agent Downloads', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  read_network_detail: { title: 'Inspect Network Request Detail', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  request_user_action: { title: 'Request Manual User Action', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  emulate: { title: 'Emulate Device & Media', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  save_as_pdf: { title: 'Save Page as PDF', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+};
+
+for (const tool of TOOL_DEFINITIONS) {
+  if (TOOL_ANNOTATIONS[tool.name]) {
+    tool.annotations = { ...TOOL_ANNOTATIONS[tool.name] };
+  }
+}
+
 // Compact JSON: pretty-printing costs the model 30-50% more tokens for the same data.
 function formatTextContent(value) {
   const text = typeof value === 'string' ? value : JSON.stringify(value);
@@ -876,17 +922,23 @@ function formatMonitorResult(name, body) {
   return lines.join('\n');
 }
 
-async function uploadBufferChunked(bridgeClient, buffer) {
+async function uploadBufferChunked(bridgeClient, buffer, { signal } = {}) {
   const base64Data = buffer.toString('base64');
   const uploadId = `up_${crypto.randomUUID()}`;
   const total = Math.max(1, Math.ceil(base64Data.length / UPLOAD_CHUNK_CHARS));
+  const callOpts = signal ? { signal } : undefined;
   for (let index = 0; index < total; index++) {
-    await bridgeClient.callExtension('upload_chunk', {
-      uploadId,
-      index,
-      total,
-      data: base64Data.slice(index * UPLOAD_CHUNK_CHARS, (index + 1) * UPLOAD_CHUNK_CHARS),
-    });
+    if (signal?.aborted) throw new Error('Request cancelled');
+    await bridgeClient.callExtension(
+      'upload_chunk',
+      {
+        uploadId,
+        index,
+        total,
+        data: base64Data.slice(index * UPLOAD_CHUNK_CHARS, (index + 1) * UPLOAD_CHUNK_CHARS),
+      },
+      callOpts,
+    );
   }
   return uploadId;
 }
@@ -907,8 +959,15 @@ export async function executeMcpTool(
   bridgeClient,
   name,
   args = {},
-  { getClientRoots, imageCache, planState } = {},
+  { getClientRoots, imageCache, planState, signal } = {},
 ) {
+  if (signal?.aborted) {
+    throw new Error('Request cancelled');
+  }
+  const withSignal = (opts) => {
+    if (!signal) return opts;
+    return opts ? { ...opts, signal } : { signal };
+  };
   if (name === 'navigate' && !['back', 'forward', 'reload'].includes(args.url)) {
     if (isRestrictedUrl(args.url)) {
       throw new Error(`Navigation to restricted URL is blocked: ${args.url}`);
@@ -925,11 +984,13 @@ export async function executeMcpTool(
       timeoutMs: args.timeoutMs,
       maxToolCalls: args.maxToolCalls,
       toolNames,
+      signal,
       callTool: (subTool, subArgs) =>
         executeMcpTool(bridgeClient, subTool, subArgs, {
           getClientRoots,
           imageCache,
           planState,
+          signal,
         }),
     });
     return formatTextContent(execResult);
@@ -938,7 +999,7 @@ export async function executeMcpTool(
   if (name === 'downloads') {
     if (args.action === 'copy_to_workspace') {
       if (typeof args.id !== 'number') throw new Error('downloads copy_to_workspace requires numeric id');
-      const info = await bridgeClient.callExtension('downloads', { action: 'copy_to_workspace', id: args.id });
+      const info = await bridgeClient.callExtension('downloads', { action: 'copy_to_workspace', id: args.id }, withSignal());
       const dl = info?.download;
       if (!dl) throw new Error(`Download ${args.id} not found`);
       if (!dl.fromSession) {
@@ -994,7 +1055,7 @@ export async function executeMcpTool(
       args.action === 'wait'
         ? { timeoutMs: Math.min(120_000, Math.max(100, Number(args.timeout_ms) || 30_000)) + 15_000 }
         : undefined;
-    const res = await bridgeClient.callExtension('downloads', args, dlCallOpts);
+    const res = await bridgeClient.callExtension('downloads', args, withSignal(dlCallOpts));
     return formatTextContent(res);
   }
 
@@ -1005,7 +1066,7 @@ export async function executeMcpTool(
       extensions: ['.pdf'],
       label: 'save_as_pdf',
     });
-    const pdf = await bridgeClient.callExtension('save_as_pdf', args);
+    const pdf = await bridgeClient.callExtension('save_as_pdf', args, withSignal());
     const buf = Buffer.from(pdf.base64Data, 'base64');
     writeFileNoFollow(outPath, buf);
     return formatTextContent({
@@ -1025,7 +1086,7 @@ export async function executeMcpTool(
         extensions: ['.html', '.json'],
         label: 'audit_replay export',
       });
-      const auditData = await bridgeClient.callExtension('audit_replay', { action: 'export' });
+      const auditData = await bridgeClient.callExtension('audit_replay', { action: 'export' }, withSignal());
       const isJson = path.extname(outPath).toLowerCase() === '.json';
       const body = isJson ? JSON.stringify(auditData, null, 2) : buildAuditReplayHtml(auditData);
       writeFileNoFollow(outPath, Buffer.from(body, 'utf8'));
@@ -1040,7 +1101,7 @@ export async function executeMcpTool(
         bytes: Buffer.byteLength(body, 'utf8'),
       });
     }
-    const res = await bridgeClient.callExtension('audit_replay', args);
+    const res = await bridgeClient.callExtension('audit_replay', args, withSignal());
     return formatTextContent(res);
   }
 
@@ -1053,10 +1114,14 @@ export async function executeMcpTool(
         extensions: ['.json', '.md'],
         label: 'demo_recorder export',
       });
-      const { trace } = await bridgeClient.callExtension('demo_recorder', {
-        action: 'export',
-        recordingId: args.recordingId,
-      });
+      const { trace } = await bridgeClient.callExtension(
+        'demo_recorder',
+        {
+          action: 'export',
+          recordingId: args.recordingId,
+        },
+        withSignal(),
+      );
       const recipe = distillDemoRecipe(trace);
       const isMd = path.extname(outPath).toLowerCase() === '.md';
       const body = isMd
@@ -1079,7 +1144,7 @@ export async function executeMcpTool(
       });
     }
 
-    const res = await bridgeClient.callExtension('demo_recorder', args);
+    const res = await bridgeClient.callExtension('demo_recorder', args, withSignal());
     if ((args.action === 'stop' || args.action === 'get') && res?.trace) {
       const recipe = distillDemoRecipe(res.trace);
       const traceOut = args.includeFrames
@@ -1113,7 +1178,22 @@ export async function executeMcpTool(
 
   if (name === 'computer' && args.action === 'wait') {
     const secs = Math.min(30, Math.max(0, Number(args.duration ?? 1)));
-    await new Promise((resolve) => setTimeout(resolve, secs * 1000));
+    await new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new Error('Request cancelled'));
+        return;
+      }
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(new Error('Request cancelled'));
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener?.('abort', onAbort);
+        resolve();
+      }, secs * 1000);
+      timer.unref?.();
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    });
     return formatTextContent({ waitedSeconds: secs });
   }
 
@@ -1135,24 +1215,34 @@ export async function executeMcpTool(
         throw new Error(`Screenshot imageId not found or expired: ${args.imageId}`);
       }
       const tempPath = imageCache.materializeTempFile(args.imageId);
-      const cdpRes = await bridgeClient.callExtension('upload_image', {
-        tabId: args.tabId,
-        ref: args.ref,
-        coordinate: args.coordinate,
-        files: [tempPath],
-      });
+      const cdpRes = await bridgeClient.callExtension(
+        'upload_image',
+        {
+          tabId: args.tabId,
+          ref: args.ref,
+          coordinate: args.coordinate,
+          files: [tempPath],
+          fileNames: [entry.fileName],
+        },
+        withSignal(),
+      );
       if (!(cdpRes?.uploaded === false && cdpRes?.needsFallback === true)) {
         return formatTextContent(cdpRes);
       }
-      const uploadId = await uploadBufferChunked(bridgeClient, entry.buffer);
-      const fallbackRes = await bridgeClient.callExtension('upload_image', {
-        tabId: args.tabId,
-        ref: args.ref,
-        coordinate: args.coordinate,
-        fileName: entry.fileName,
-        mimeType: entry.mimeType,
-        uploadId,
-      });
+      const uploadId = await uploadBufferChunked(bridgeClient, entry.buffer, { signal });
+      const fallbackRes = await bridgeClient.callExtension(
+        'upload_image',
+        {
+          tabId: args.tabId,
+          ref: args.ref,
+          coordinate: args.coordinate,
+          fileName: entry.fileName,
+          mimeType: entry.mimeType,
+          uploadId,
+          ...(cdpRes.fallbackGrant ? { fallbackGrant: cdpRes.fallbackGrant } : {}),
+        },
+        withSignal(),
+      );
       return formatTextContent(fallbackRes);
     }
 
@@ -1164,12 +1254,16 @@ export async function executeMcpTool(
     // Validate every path atomically before dispatching any RPC.
     const resolvedPaths = rawPaths.map((p) => assertFileInsideRoots(p, roots));
 
-    const cdpRes = await bridgeClient.callExtension('upload_image', {
-      tabId: args.tabId,
-      ref: args.ref,
-      coordinate: args.coordinate,
-      files: resolvedPaths,
-    });
+    const cdpRes = await bridgeClient.callExtension(
+      'upload_image',
+      {
+        tabId: args.tabId,
+        ref: args.ref,
+        coordinate: args.coordinate,
+        files: resolvedPaths,
+      },
+      withSignal(),
+    );
     if (!(cdpRes?.uploaded === false && cdpRes?.needsFallback === true)) {
       return formatTextContent(cdpRes);
     }
@@ -1179,7 +1273,7 @@ export async function executeMcpTool(
       const fileBuf = readFileNoFollow(resolved);
       const ext = path.extname(resolved).toLowerCase();
       const mimeType = MIME_BY_EXT[ext] || 'application/octet-stream';
-      const uploadId = await uploadBufferChunked(bridgeClient, fileBuf);
+      const uploadId = await uploadBufferChunked(bridgeClient, fileBuf, { signal });
       staged.push({
         uploadId,
         fileName: path.basename(resolved),
@@ -1203,7 +1297,8 @@ export async function executeMcpTool(
             coordinate: args.coordinate,
             uploadIds: staged,
           };
-    const result = await bridgeClient.callExtension('upload_image', fallbackPayload);
+    if (cdpRes.fallbackGrant) fallbackPayload.fallbackGrant = cdpRes.fallbackGrant;
+    const result = await bridgeClient.callExtension('upload_image', fallbackPayload, withSignal());
     return formatTextContent(result);
   }
 
@@ -1214,10 +1309,14 @@ export async function executeMcpTool(
     // Fail fast before the (slow) capture/encode; re-validated right before writing.
     const roots = await resolveUploadRoots({ getClientRoots });
     assertWritablePathInsideRoots(args.outputPath, roots);
-    const exportData = await bridgeClient.callExtension('gif_creator', {
-      tabId: args.tabId,
-      action: 'export',
-    });
+    const exportData = await bridgeClient.callExtension(
+      'gif_creator',
+      {
+        tabId: args.tabId,
+        action: 'export',
+      },
+      withSignal(),
+    );
     const rawFrames = exportData?.frames || [];
     if (rawFrames.length === 0) {
       throw new Error('No recorded frames available for this tab. Call start_recording first.');
@@ -1265,7 +1364,7 @@ export async function executeMcpTool(
     callOpts = { timeoutMs: Math.max(90_000, waitMs + 15_000) };
   }
 
-  const result = await bridgeClient.callExtension(name, effectiveArgs, callOpts);
+  const result = await bridgeClient.callExtension(name, effectiveArgs, withSignal(callOpts));
 
   if (name === 'computer' && (args.action === 'screenshot' || args.action === 'zoom') && result?.base64Data) {
     const mimeType = result.mimeType || 'image/png';

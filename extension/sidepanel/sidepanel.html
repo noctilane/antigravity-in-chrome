@@ -41,6 +41,19 @@
           <button type="button" data-mode="skip_all" class="seg-btn" data-i18n="modeAutonomous">Autonomous</button>
         </div>
         <p id="mode-desc" class="hint"></p>
+
+        <div class="domain-block">
+          <h3 class="subhead" data-i18n="allowedDomainsLabel">Allowed Sites</h3>
+          <ul id="allowed-domains-list" class="chip-list"></ul>
+
+          <h3 class="subhead" data-i18n="blockedDomainsLabel">Blocked Sites</h3>
+          <form id="block-domain-form" class="port-row">
+            <input id="block-domain-input" type="text" data-i18n-placeholder="blockDomainPlaceholder" placeholder="Block domain (e.g. bank.example.com)" autocomplete="off" spellcheck="false" />
+            <button class="btn btn-secondary" type="submit" data-i18n="btnBlockDomain">Block</button>
+          </form>
+          <p id="domain-error" class="hint hidden"></p>
+          <ul id="blocked-domains-list" class="chip-list"></ul>
+        </div>
       </section>
 
       <section class="card">

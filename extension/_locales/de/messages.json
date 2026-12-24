@@ -81,7 +81,7 @@
     "message": "Nur-Lese-Prüfungen laufen automatisch; Klicks, Navigation, Formularänderungen und JS müssen hier freigegeben werden."
   },
   "modeAutoDesc": {
-    "message": "Gibt Aktionen in Tabs der Antigravity-Tabgruppe automatisch frei und blockiert interne Chrome-URLs."
+    "message": "Führt Surfen, Klicks und Eingaben in verbundenen Tabs automatisch aus; fragt bei Seiten-JS, Datei-Uploads und Dialog-Bestätigung nach."
   },
   "modeAutonomousDesc": {
     "message": "Führt alle Tool-Aufrufe in verwalteten Tabs ohne Bestätigung aus."
@@ -193,5 +193,119 @@
   },
   "btnCancel": {
     "message": "Abbrechen"
+  },
+  "allowedDomainsLabel": {
+    "message": "Erlaubte Websites"
+  },
+  "blockedDomainsLabel": {
+    "message": "Blockierte Websites"
+  },
+  "noAllowedDomains": {
+    "message": "Noch keine Websites erlaubt."
+  },
+  "noBlockedDomains": {
+    "message": "Keine Websites blockiert."
+  },
+  "blockDomainPlaceholder": {
+    "message": "Domain blockieren (z. B. bank.example.com)"
+  },
+  "btnBlockDomain": {
+    "message": "Blockieren"
+  },
+  "invalidDomainError": {
+    "message": "Bitte gültigen Domainnamen eingeben (z. B. example.com)."
+  },
+  "demoStatusRecording": {
+    "message": "● AUFN ($ID$) · $ACTIONS$ Aktionen · $NOTES$ Notizen",
+    "placeholders": {
+      "id": {
+        "content": "$1",
+        "example": "demo_1"
+      },
+      "actions": {
+        "content": "$2",
+        "example": "4"
+      },
+      "notes": {
+        "content": "$3",
+        "example": "1"
+      }
+    }
+  },
+  "demoStatusSaved": {
+    "message": "$COUNT$ gespeichert",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "2"
+      }
+    }
+  },
+  "summaryComputer": {
+    "message": "$ACTION$ auf $TARGET$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "left_click"
+      },
+      "target": {
+        "content": "$2",
+        "example": "ref_3"
+      }
+    }
+  },
+  "summaryComputerAction": {
+    "message": "Browser-Aktion ausführen: $ACTION$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "left_click"
+      }
+    }
+  },
+  "summaryTabsCreate": {
+    "message": "Neuen Tab öffnen"
+  },
+  "summaryTabsClose": {
+    "message": "Tab schließen oder lösen"
+  },
+  "summaryDownloads": {
+    "message": "Download-Aktion: $ACTION$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "copy_to_workspace"
+      }
+    }
+  },
+  "summaryEmulate": {
+    "message": "Browser-Emulation ändern"
+  },
+  "summarySavePdf": {
+    "message": "Seite als PDF speichern"
+  },
+  "summaryNetworkBody": {
+    "message": "Netzwerk-Antwortinhalt lesen"
+  },
+  "summaryFocusTab": {
+    "message": "Tab #$TAB$ fokussieren",
+    "placeholders": {
+      "tab": {
+        "content": "$1",
+        "example": "10"
+      }
+    }
+  },
+  "summaryShortcut": {
+    "message": "Kurzbefehl ausführen: $NAME$",
+    "placeholders": {
+      "name": {
+        "content": "$1",
+        "example": "staging-smoke"
+      }
+    }
+  },
+  "summaryResizeWindow": {
+    "message": "Browserfenster skalieren"
   }
 }

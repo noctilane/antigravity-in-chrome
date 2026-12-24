@@ -81,7 +81,7 @@
     "message": "La inspección de solo lectura se ejecuta automáticamente; los clics, la navegación, la edición de formularios y JS requieren aprobación aquí."
   },
   "modeAutoDesc": {
-    "message": "Aprueba las acciones en las pestañas del grupo Antigravity y bloquea las URL internas de Chrome."
+    "message": "Ejecuta navegación, clics y escritura automáticamente en pestañas adjuntas; pide aprobación para JS, subidas o aceptar diálogos."
   },
   "modeAutonomousDesc": {
     "message": "Ejecuta todas las llamadas a herramientas en las pestañas gestionadas sin pedir confirmación."
@@ -193,5 +193,119 @@
   },
   "btnCancel": {
     "message": "Cancelar"
+  },
+  "allowedDomainsLabel": {
+    "message": "Sitios permitidos"
+  },
+  "blockedDomainsLabel": {
+    "message": "Sitios bloqueados"
+  },
+  "noAllowedDomains": {
+    "message": "Aún no hay sitios permitidos."
+  },
+  "noBlockedDomains": {
+    "message": "No hay sitios bloqueados."
+  },
+  "blockDomainPlaceholder": {
+    "message": "Bloquear dominio (ej. bank.example.com)"
+  },
+  "btnBlockDomain": {
+    "message": "Bloquear"
+  },
+  "invalidDomainError": {
+    "message": "Introduce un dominio válido (ej. example.com)."
+  },
+  "demoStatusRecording": {
+    "message": "● GRAB ($ID$) · $ACTIONS$ acciones · $NOTES$ notas",
+    "placeholders": {
+      "id": {
+        "content": "$1",
+        "example": "demo_1"
+      },
+      "actions": {
+        "content": "$2",
+        "example": "4"
+      },
+      "notes": {
+        "content": "$3",
+        "example": "1"
+      }
+    }
+  },
+  "demoStatusSaved": {
+    "message": "$COUNT$ guardados",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "2"
+      }
+    }
+  },
+  "summaryComputer": {
+    "message": "$ACTION$ en $TARGET$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "left_click"
+      },
+      "target": {
+        "content": "$2",
+        "example": "ref_3"
+      }
+    }
+  },
+  "summaryComputerAction": {
+    "message": "Ejecutar acción del navegador: $ACTION$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "left_click"
+      }
+    }
+  },
+  "summaryTabsCreate": {
+    "message": "Abrir una pestaña nueva"
+  },
+  "summaryTabsClose": {
+    "message": "Cerrar o separar pestaña"
+  },
+  "summaryDownloads": {
+    "message": "Acción de descarga: $ACTION$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "copy_to_workspace"
+      }
+    }
+  },
+  "summaryEmulate": {
+    "message": "Cambiar emulación del navegador"
+  },
+  "summarySavePdf": {
+    "message": "Guardar página como PDF"
+  },
+  "summaryNetworkBody": {
+    "message": "Leer cuerpo de respuesta de red"
+  },
+  "summaryFocusTab": {
+    "message": "Enfocar pestaña #$TAB$",
+    "placeholders": {
+      "tab": {
+        "content": "$1",
+        "example": "10"
+      }
+    }
+  },
+  "summaryShortcut": {
+    "message": "Ejecutar atajo $NAME$",
+    "placeholders": {
+      "name": {
+        "content": "$1",
+        "example": "staging-smoke"
+      }
+    }
+  },
+  "summaryResizeWindow": {
+    "message": "Cambiar tamaño de la ventana"
   }
 }

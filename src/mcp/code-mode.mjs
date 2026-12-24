@@ -56,12 +56,16 @@ export async function runExecuteCode({
   callTool,
   timeoutMs = DEFAULT_CODE_TIMEOUT_MS,
   maxToolCalls = DEFAULT_MAX_TOOL_CALLS,
+  signal,
 } = {}) {
   if (typeof code !== 'string' || code.trim() === '') {
     throw new Error('execute_code requires a non-empty "code" string');
   }
   if (typeof callTool !== 'function') {
     throw new Error('execute_code requires a callTool dispatcher');
+  }
+  if (signal?.aborted) {
+    throw new Error('execute_code cancelled');
   }
 
   const effectiveTimeoutMs = Math.min(MAX_CODE_TIMEOUT_MS, Math.max(100, Math.floor(Number(timeoutMs) || DEFAULT_CODE_TIMEOUT_MS)));
@@ -84,13 +88,22 @@ export async function runExecuteCode({
       },
     });
 
+    const onAbort = () => {
+      finish(() => reject(new Error(`execute_code cancelled (${toolCallCount} tool calls completed)`)));
+    };
+
     const finish = (fn) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener?.('abort', onAbort);
       void worker.terminate().catch(() => {});
       fn();
     };
+
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
 
     const timer = setTimeout(() => {
       finish(() => {

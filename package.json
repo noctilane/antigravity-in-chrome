@@ -1,9 +1,38 @@
 {
   "name": "antigravity-in-chrome",
   "version": "0.2.0",
-  "description": "Claude-in-Chrome style browser automation extension, native/WebSocket bridge, MCP server, and skill for Google Antigravity.",
+  "description": "Browser automation Chrome extension, local native/WebSocket bridge, 34-tool MCP server, and plugin skills for Google Antigravity.",
   "type": "module",
   "license": "MIT",
+  "homepage": "https://noctilane.github.io/antigravity-in-chrome/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/noctilane/antigravity-in-chrome.git"
+  },
+  "bugs": {
+    "url": "https://github.com/noctilane/antigravity-in-chrome/issues"
+  },
+  "keywords": [
+    "antigravity",
+    "chrome-extension",
+    "mcp",
+    "browser-automation",
+    "cdp",
+    "native-messaging",
+    "chromium"
+  ],
+  "files": [
+    "src/",
+    "scripts/",
+    "extension/",
+    "skills/",
+    "rules/",
+    "assets/",
+    "plugin.json",
+    "mcp_config.json",
+    "README*.md",
+    "LICENSE"
+  ],
   "engines": {
     "node": ">=20.0.0"
   },
@@ -17,6 +46,7 @@
     "test:coverage": "node --test --test-concurrency=1 --experimental-test-coverage test/*.test.mjs",
     "install:host": "node ./scripts/install-host.mjs",
     "install:plugin": "node ./scripts/install-plugin.mjs",
-    "pairing-key": "node ./scripts/pairing-key.mjs"
+    "pairing-key": "node ./scripts/pairing-key.mjs",
+    "doctor": "node ./scripts/doctor.mjs"
   }
 }

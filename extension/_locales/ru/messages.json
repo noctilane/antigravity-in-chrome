@@ -81,7 +81,7 @@
     "message": "Проверка только для чтения выполняется автоматически; клики, переходы, изменение форм и JS требуют подтверждения здесь."
   },
   "modeAutoDesc": {
-    "message": "Автоматически разрешает действия во вкладках группы Antigravity и блокирует внутренние URL Chrome."
+    "message": "Автоматически выполняет навигацию, клики и ввод в подключённых вкладках; запрашивает подтверждение для JS, загрузок файлов и принятия диалогов."
   },
   "modeAutonomousDesc": {
     "message": "Выполняет все вызовы инструментов во вкладках под управлением без подтверждения."
@@ -193,5 +193,119 @@
   },
   "btnCancel": {
     "message": "Отмена"
+  },
+  "allowedDomainsLabel": {
+    "message": "Разрешённые сайты"
+  },
+  "blockedDomainsLabel": {
+    "message": "Заблокированные сайты"
+  },
+  "noAllowedDomains": {
+    "message": "Разрешённых сайтов пока нет."
+  },
+  "noBlockedDomains": {
+    "message": "Заблокированных сайтов нет."
+  },
+  "blockDomainPlaceholder": {
+    "message": "Заблокировать домен (напр. bank.example.com)"
+  },
+  "btnBlockDomain": {
+    "message": "Блокировать"
+  },
+  "invalidDomainError": {
+    "message": "Введите корректное доменное имя (напр. example.com)."
+  },
+  "demoStatusRecording": {
+    "message": "● ЗАП ($ID$) · действий: $ACTIONS$ · заметок: $NOTES$",
+    "placeholders": {
+      "id": {
+        "content": "$1",
+        "example": "demo_1"
+      },
+      "actions": {
+        "content": "$2",
+        "example": "4"
+      },
+      "notes": {
+        "content": "$3",
+        "example": "1"
+      }
+    }
+  },
+  "demoStatusSaved": {
+    "message": "Сохранено: $COUNT$",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "2"
+      }
+    }
+  },
+  "summaryComputer": {
+    "message": "$ACTION$ для $TARGET$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "left_click"
+      },
+      "target": {
+        "content": "$2",
+        "example": "ref_3"
+      }
+    }
+  },
+  "summaryComputerAction": {
+    "message": "Действие браузера: $ACTION$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "left_click"
+      }
+    }
+  },
+  "summaryTabsCreate": {
+    "message": "Открыть новую вкладку"
+  },
+  "summaryTabsClose": {
+    "message": "Закрыть или открепить вкладку"
+  },
+  "summaryDownloads": {
+    "message": "Действие загрузки: $ACTION$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "copy_to_workspace"
+      }
+    }
+  },
+  "summaryEmulate": {
+    "message": "Изменить эмуляцию браузера"
+  },
+  "summarySavePdf": {
+    "message": "Сохранить страницу как PDF"
+  },
+  "summaryNetworkBody": {
+    "message": "Прочитать тело сетевого ответа"
+  },
+  "summaryFocusTab": {
+    "message": "Переключиться на вкладку #$TAB$",
+    "placeholders": {
+      "tab": {
+        "content": "$1",
+        "example": "10"
+      }
+    }
+  },
+  "summaryShortcut": {
+    "message": "Выполнить сценарий $NAME$",
+    "placeholders": {
+      "name": {
+        "content": "$1",
+        "example": "staging-smoke"
+      }
+    }
+  },
+  "summaryResizeWindow": {
+    "message": "Изменить размер окна браузера"
   }
 }

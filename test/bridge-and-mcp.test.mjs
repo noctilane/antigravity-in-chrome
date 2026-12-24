@@ -670,3 +670,80 @@ test('Multi-browser BridgeHub supports listBrowsers, switchBrowser via switch_br
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('All 34 TOOL_DEFINITIONS expose valid MCP ToolAnnotations and constants/permissions stay in sync', async () => {
+  const { TOOL_DEFINITIONS } = await import('../src/mcp/tools.mjs');
+  const { isReadOnlyToolCall, isRestrictedUrl } = await import('../src/shared/constants.mjs');
+  const { isReadOnlyAction, isRestrictedTargetUrl } = await import('../extension/background/permissions.js');
+
+  assert.equal(TOOL_DEFINITIONS.length, 34);
+  for (const tool of TOOL_DEFINITIONS) {
+    assert.ok(tool.annotations, `Missing MCP annotations on tool "${tool.name}"`);
+    assert.equal(typeof tool.annotations.title, 'string', `Missing title annotation on "${tool.name}"`);
+    assert.ok(tool.annotations.title.length > 0, `Empty title annotation on "${tool.name}"`);
+    for (const flag of ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint']) {
+      assert.equal(typeof tool.annotations[flag], 'boolean', `Missing boolean ${flag} on "${tool.name}"`);
+    }
+    if (tool.annotations.readOnlyHint) {
+      assert.equal(tool.annotations.destructiveHint, false, `Read-only tool "${tool.name}" cannot be destructive`);
+    }
+  }
+
+  // Parity between MCP constants and extension permissions for shared extension-dispatched tools
+  const sharedReadOnlyCases = [
+    ['tabs_context', {}],
+    ['read_page', {}],
+    ['find', {}],
+    ['get_page_text', {}],
+    ['wait_for', {}],
+    ['read_console_messages', {}],
+    ['read_network_requests', {}],
+    ['read_network_detail', { includeBody: false }],
+    ['read_network_detail', { includeBody: true }],
+    ['computer', { action: 'screenshot' }],
+    ['computer', { action: 'zoom' }],
+    ['computer', { action: 'wait' }],
+    ['computer', { action: 'left_click' }],
+    ['downloads', { action: 'list' }],
+    ['downloads', { action: 'get' }],
+    ['downloads', { action: 'wait' }],
+    ['downloads', { action: 'cancel' }],
+    ['downloads', { action: 'copy_to_workspace' }],
+    ['gif_creator', { action: 'status' }],
+    ['gif_creator', { action: 'export' }],
+    ['audit_replay', { action: 'status' }],
+    ['audit_replay', { action: 'export' }],
+    ['demo_recorder', { action: 'list' }],
+    ['demo_recorder', { action: 'start' }],
+    ['javascript_tool', {}],
+    ['upload_image', {}],
+    ['emulate', {}],
+    ['save_as_pdf', {}],
+  ];
+  for (const [toolName, args] of sharedReadOnlyCases) {
+    assert.equal(
+      isReadOnlyToolCall(toolName, args),
+      isReadOnlyAction(toolName, args),
+      `Read-only parity mismatch for ${toolName}(${JSON.stringify(args)})`,
+    );
+  }
+
+  const restrictedCases = [
+    'https://example.com',
+    'about:blank',
+    'about:settings',
+    'chrome://settings',
+    'chrome-extension://abc/index.html',
+    'edge://flags',
+    'brave://settings',
+    'javascript:alert(1)',
+    'view-source:https://example.com',
+    'https://chromewebstore.google.com/detail/foo',
+    'https://chrome.google.com/webstore/category/extensions',
+    'back',
+  ];
+  for (const u of restrictedCases) {
+    assert.equal(isRestrictedUrl(u), isRestrictedTargetUrl(u), `Restricted URL parity mismatch for ${u}`);
+  }
+});
+

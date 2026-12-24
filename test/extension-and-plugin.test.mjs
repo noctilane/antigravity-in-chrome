@@ -239,7 +239,12 @@ test('Extension MV3 runtime enforces tab-group isolation, permission approvals, 
   await runtime.dispatchCommand('computer', { tabId, action: 'key', text: 'cmd+a' });
   await runtime.dispatchCommand('computer', { tabId, action: 'scroll', coordinate: [200, 200], scroll_direction: 'down', scroll_amount: 2 });
   await runtime.dispatchCommand('resize_window', { tabId, width: 1024, height: 768 });
-  const jsRes = await runtime.dispatchCommand('javascript_tool', { tabId, text: '21 * 2' });
+  const jsPromise = runtime.dispatchCommand('javascript_tool', { tabId, text: '21 * 2' });
+  await new Promise((r) => setTimeout(r, 5));
+  const [jsApproval] = runtime.permissions.listPending();
+  assert.equal(jsApproval.summaryKey, 'summaryJavascript');
+  await runtime.permissions.resolveApproval(jsApproval.id, 'approve');
+  const jsRes = await jsPromise;
   assert.equal(jsRes.value, 42);
   await runtime.dispatchCommand('read_console_messages', { tabId });
   await runtime.dispatchCommand('read_network_requests', { tabId });
@@ -584,6 +589,7 @@ test('JavaScript dialogs opened by an action are reported and can be handled', a
   assert.equal((await runtime.dispatchCommand('tabs_context', {})).tabs[0].pendingDialog, undefined);
   assert.match((await runtime.dispatchCommand('read_page', { tabId })).tree, /button/);
 
+  await runtime.permissions.setMode('skip_all');
   await assert.rejects(runtime.dispatchCommand('handle_dialog', { tabId, action: 'accept' }), /No JavaScript dialog is open/);
   await assert.rejects(runtime.dispatchCommand('handle_dialog', { tabId, action: 'maybe' }), /accept" or "dismiss/);
 
@@ -602,6 +608,7 @@ test('Content-script commands fail fast when a dialog (or anything) blocks the p
   withDialogDebugger(mock, { dialogOnEnable: { type: 'alert', message: 'Session expired', url: 'https://app.example.com' } });
   const runtime = createExtensionRuntime({ chromeApi: mock.api, timeouts: { contentScriptMs: 30 } });
   await runtime.init();
+  await runtime.permissions.setMode('skip_all');
   const { tabs } = await runtime.dispatchCommand('tabs_context', { createIfEmpty: true });
   const tabId = tabs[0].tabId;
   mock.api.scripting.executeScript = () => new Promise(() => {}); // page main thread blocked
@@ -803,6 +810,7 @@ test('Concurrent CDP attach deduplicates, javascript_tool handles expressions/bl
   await runtime.cdpInput.sendCdp(tabId, 'Input.insertText', { text: 'c' });
 
   // 3. javascript_tool fallback handles trailing semicolons, nested return, and multi-statement blocks
+  await runtime.permissions.setMode('skip_all');
   assert.deepEqual(await runtime.dispatchCommand('javascript_tool', { tabId, text: '1 + 2;' }), { value: 3 });
   assert.deepEqual(
     await runtime.dispatchCommand('javascript_tool', { tabId, text: '[1, 2].map((n) => { return n * 2; })' }),
@@ -1203,6 +1211,7 @@ test('upload_image supports CDP DOM.setFileInputFiles, needsFallback (dropzone &
 
   const runtime = createExtensionRuntime({ chromeApi: mock.api });
   await runtime.init();
+  await runtime.permissions.setMode('skip_all');
   const { tabId } = await runtime.dispatchCommand('tabs_create', { url: 'https://example.com' });
 
   // 1. CDP path succeeds (including pierced shadow DOM retry) and clears marker
@@ -1227,7 +1236,9 @@ test('upload_image supports CDP DOM.setFileInputFiles, needsFallback (dropzone &
   // 2. Dropzone target returns needsFallback
   prepareResult = { found: true, isFileInput: false };
   const dropRes = await runtime.dispatchCommand('upload_image', { tabId, ref: 'ref_2', files: ['/tmp/a.png'] });
-  assert.deepEqual(dropRes, { uploaded: false, needsFallback: true, reason: 'dropzone' });
+  const { fallbackGrant: dropGrant, ...dropRest } = dropRes;
+  assert.deepEqual(dropRest, { uploaded: false, needsFallback: true, reason: 'dropzone' });
+  assert.match(dropGrant, /^ufg_/, 'fallback result carries a one-time approval grant for the retry');
 
   // 3. Debugger error returns needsFallback and still clears marker
   prepareResult = { found: true, isFileInput: true };
@@ -1455,4 +1466,94 @@ test('CdpInputController._detectBrave does not latch false on DialogOpenedError 
   assert.equal(versionCalls, 1);
   await ctrl.detachAll();
 });
+
+test('Auto mode gates high-impact actions (JS, uploads, dialog accept) while Autonomous skips prompts; domain allow/block UI works safely', async () => {
+  const mock = createMockChrome();
+  let onMessage;
+  mock.api.runtime.onMessage.addListener = (fn) => {
+    onMessage = fn;
+  };
+  const runtime = createExtensionRuntime({ chromeApi: mock.api });
+  await runtime.init();
+  const { tabId } = await runtime.dispatchCommand('tabs_create', { url: 'https://app.example.com/dashboard' });
+
+  // 1. Default Auto mode: everyday actions run without approval
+  assert.equal(runtime.permissions.mode, 'auto');
+  await runtime.dispatchCommand('computer', { tabId, action: 'left_click', coordinate: [10, 10] });
+  await runtime.dispatchCommand('form_input', { tabId, ref: 'ref_1', value: 'hello' });
+  assert.equal(runtime.permissions.listPending().length, 0);
+
+  // 2. Auto mode: javascript_tool, upload_image, and handle_dialog(accept) require approval
+  const jsPromise = runtime.dispatchCommand('javascript_tool', { tabId, text: '1 + 1' });
+  await new Promise((r) => setTimeout(r, 5));
+  let pending = runtime.permissions.listPending();
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].summaryKey, 'summaryJavascript');
+  assert.equal(pending[0].domain, 'app.example.com');
+  await runtime.permissions.resolveApproval(pending[0].id, 'approve');
+  assert.deepEqual(await jsPromise, { value: 2 });
+
+  const upPromise = runtime.dispatchCommand('upload_image', { tabId, ref: 'ref_1', files: ['/tmp/a.png'] });
+  await new Promise((r) => setTimeout(r, 5));
+  pending = runtime.permissions.listPending();
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].summaryKey, 'summaryUpload');
+  await runtime.permissions.resolveApproval(pending[0].id, 'deny');
+  await assert.rejects(upPromise, /User denied/);
+
+  const accPromise = runtime.dispatchCommand('handle_dialog', { tabId, action: 'accept' });
+  await new Promise((r) => setTimeout(r, 5));
+  pending = runtime.permissions.listPending();
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].summaryKey, 'summaryAcceptDialog');
+  await runtime.permissions.resolveApproval(pending[0].id, 'deny');
+  await assert.rejects(accPromise, /User denied/);
+
+  // 3. Allow site once -> high-impact action passes automatically until revoked
+  await runtime.permissions.allowDomain('app.example.com');
+  assert.deepEqual(await runtime.dispatchCommand('javascript_tool', { tabId, text: '3 + 4' }), { value: 7 });
+
+  const sendExtMsg = (msg, sender = { id: mock.api.runtime.id }) =>
+    new Promise((resolve) => {
+      let responded = false;
+      const ret = onMessage(msg, sender, (res) => {
+        responded = true;
+        resolve(res);
+      });
+      if (ret === false && !responded) resolve('ignored');
+    });
+
+  // Content scripts cannot alter domain lists
+  assert.equal(await sendExtMsg({ type: 'agy:block-domain', domain: 'evil.example' }, { id: mock.api.runtime.id, tab: { id: tabId } }), 'ignored');
+  assert.equal(await sendExtMsg({ type: 'agy:revoke-allowed-domain', domain: 'app.example.com' }, { id: mock.api.runtime.id, tab: { id: tabId } }), 'ignored');
+
+  // Extension side panel can revoke allowed domain
+  const revRes = await sendExtMsg({ type: 'agy:revoke-allowed-domain', domain: 'app.example.com' });
+  assert.equal(revRes.ok, true);
+  assert.deepEqual(runtime.getPublicState().allowedDomains, []);
+
+  // 4. Autonomous (skip_all) skips confirmation prompts for JS...
+  await runtime.permissions.setMode('skip_all');
+  assert.deepEqual(await runtime.dispatchCommand('javascript_tool', { tabId, text: '5 * 5' }), { value: 25 });
+
+  // ...but blocked domains (including subdomains) are STILL blocked even in Autonomous mode
+  const badRes = await sendExtMsg({ type: 'agy:block-domain', domain: 'not a valid domain!' });
+  assert.equal(badRes.ok, false);
+
+  const blkRes = await sendExtMsg({ type: 'agy:block-domain', domain: 'https://Example.com/login' });
+  assert.deepEqual(blkRes, { ok: true, domain: 'example.com' });
+  assert.deepEqual(runtime.getPublicState().blockedDomains, ['example.com']);
+  await assert.rejects(
+    runtime.dispatchCommand('read_page', { tabId }),
+    /Domain "app\.example\.com" is blocked/,
+  );
+
+  // Unblocking restores access
+  const unblkRes = await sendExtMsg({ type: 'agy:unblock-domain', domain: 'example.com' });
+  assert.equal(unblkRes.ok, true);
+  assert.deepEqual(runtime.getPublicState().blockedDomains, []);
+  await runtime.dispatchCommand('read_page', { tabId });
+  await runtime.cdpInput.detachAll();
+});
+
 
