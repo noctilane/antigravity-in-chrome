@@ -147,6 +147,8 @@ export class McpServer {
           protocolVersion,
           capabilities: {
             tools: { listChanged: false },
+            prompts: { listChanged: false },
+            resources: { subscribe: false, listChanged: false },
           },
           serverInfo: MCP_SERVER_INFO,
           instructions: SERVER_INSTRUCTIONS,
@@ -184,10 +186,16 @@ export class McpServer {
       }
 
       case 'resources/list':
-        return { resources: [] };
+        return { resources: this._listResources() };
+
+      case 'resources/read':
+        return this._readResource(params?.uri, { signal });
 
       case 'prompts/list':
-        return { prompts: [] };
+        return this._listPrompts({ signal });
+
+      case 'prompts/get':
+        return this._getPrompt(params, { signal });
 
       default: {
         const err = new Error(`Method not found: ${method}`);
@@ -195,6 +203,189 @@ export class McpServer {
         throw err;
       }
     }
+  }
+
+  _listResources() {
+    return [
+      {
+        uri: 'chrome://status',
+        name: 'Chrome Bridge Status',
+        description:
+          'Live Antigravity in Chrome bridge connectivity, connected Chromium browsers, and transport metadata.',
+        mimeType: 'application/json',
+      },
+      {
+        uri: 'chrome://tabs',
+        name: 'Managed Antigravity Chrome Tabs',
+        description:
+          'Open tabs inside the isolated Antigravity tab group (never exposes ungrouped personal tabs).',
+        mimeType: 'application/json',
+      },
+    ];
+  }
+
+  async _readResource(uri, { signal } = {}) {
+    if (typeof uri !== 'string' || !uri.trim()) {
+      const err = new Error('resources/read requires a non-empty uri');
+      err.rpcCode = -32602;
+      throw err;
+    }
+
+    if (uri === 'chrome://status') {
+      let browsers = [];
+      let error = null;
+      try {
+        if (typeof this.bridgeClient?.listBrowsers === 'function') {
+          const list = await this.bridgeClient.listBrowsers({ timeoutMs: 2500 });
+          if (Array.isArray(list)) browsers = list;
+        }
+      } catch (err) {
+        error = err?.message || String(err);
+      }
+
+      const rawState =
+        typeof this.bridgeClient?.readExistingState === 'function'
+          ? this.bridgeClient.readExistingState()
+          : null;
+      const hub = rawState
+        ? {
+            pid: rawState.pid ?? null,
+            transport: rawState.ipcSocketPath ? 'ipc' : 'tcp',
+            startedAt: rawState.startedAt ?? null,
+          }
+        : null;
+
+      return {
+        contents: [
+          {
+            uri: 'chrome://status',
+            mimeType: 'application/json',
+            text: JSON.stringify(
+              {
+                connected: browsers.length > 0,
+                browserCount: browsers.length,
+                browsers,
+                hub,
+                ...(error ? { note: error } : {}),
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    }
+
+    if (uri === 'chrome://tabs') {
+      let payload;
+      try {
+        const res = await this.bridgeClient.callExtension(
+          'tabs_context',
+          { createIfEmpty: false },
+          { timeoutMs: 3000, waitForExtensionMs: 300, autoLaunch: false, signal },
+        );
+        payload = {
+          connected: true,
+          ...res,
+        };
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        payload = {
+          connected: false,
+          tabs: [],
+          note: err?.message || 'Chrome extension is not connected.',
+        };
+      }
+      return {
+        contents: [
+          {
+            uri: 'chrome://tabs',
+            mimeType: 'application/json',
+            text: JSON.stringify(payload, null, 2),
+          },
+        ],
+      };
+    }
+
+    const err = new Error(`Unknown resource: ${uri}`);
+    err.rpcCode = -32602;
+    throw err;
+  }
+
+  async _listPrompts({ signal } = {}) {
+    try {
+      const res = await this.bridgeClient.callExtension(
+        'shortcuts_list',
+        {},
+        { timeoutMs: 2500, waitForExtensionMs: 250, autoLaunch: false, signal },
+      );
+      const shortcuts = Array.isArray(res?.shortcuts) ? res.shortcuts : [];
+      return {
+        prompts: shortcuts
+          .filter((s) => s && typeof s.name === 'string' && s.name.trim())
+          .map((s) => {
+            const cleanName = s.name.trim();
+            const preview =
+              typeof s.prompt === 'string' && s.prompt.trim()
+                ? s.prompt.trim().slice(0, 120)
+                : `Run saved Chrome shortcut "${cleanName}"`;
+            return {
+              name: `shortcut:${cleanName}`,
+              description: preview,
+              arguments: [
+                {
+                  name: 'notes',
+                  description: 'Optional extra instructions or focus to append to this shortcut.',
+                  required: false,
+                },
+              ],
+            };
+          }),
+      };
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      return { prompts: [] };
+    }
+  }
+
+  async _getPrompt(params, { signal } = {}) {
+    const rawName = String(params?.name || '').trim();
+    if (!rawName.startsWith('shortcut:') || rawName.length <= 'shortcut:'.length) {
+      const err = new Error(`Unknown prompt: ${rawName || '(empty)'}`);
+      err.rpcCode = -32602;
+      throw err;
+    }
+    const shortcutName = rawName.slice('shortcut:'.length).trim();
+    let res;
+    try {
+      res = await this.bridgeClient.callExtension(
+        'shortcuts_execute',
+        { name: shortcutName },
+        { timeoutMs: 5000, waitForExtensionMs: 500, autoLaunch: false, signal },
+      );
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      const rpcErr = new Error(err?.message || `Prompt "${rawName}" not found`);
+      rpcErr.rpcCode = -32602;
+      throw rpcErr;
+    }
+
+    const basePrompt = String(res?.prompt || '').trim();
+    const notes = typeof params?.arguments?.notes === 'string' ? params.arguments.notes.trim() : '';
+    const text = notes ? `${basePrompt}\n\nAdditional instructions:\n${notes}` : basePrompt;
+
+    return {
+      description: `Saved Chrome shortcut: ${res?.name || shortcutName}`,
+      messages: [
+        {
+          role: 'user',
+          content: {
+            type: 'text',
+            text,
+          },
+        },
+      ],
+    };
   }
 
   async close() {
