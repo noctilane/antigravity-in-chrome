@@ -727,6 +727,21 @@ export const TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    name: 'read_network_detail',
+    description:
+      'Inspect masked request/response headers, POST body (clipped), and response body for a requestId returned by read_network_requests.',
+    inputSchema: {
+      type: 'object',
+      required: ['tabId', 'requestId'],
+      properties: {
+        tabId: { type: 'number', description: 'Target Chrome tabId.' },
+        requestId: { type: 'string', description: 'CDP requestId from read_network_requests output.' },
+        includeBody: { type: 'boolean', description: 'Fetch response body via CDP (default true).' },
+        maxBodyChars: { type: 'number', description: 'Max characters of response body to return (default 16000, max 64000).' },
+      },
+    },
+  },
 ];
 
 // Compact JSON: pretty-printing costs the model 30-50% more tokens for the same data.
@@ -751,7 +766,8 @@ function formatConsoleLine(m) {
 function formatNetworkLine(r) {
   const status = r.error ? `ERR(${oneLine(r.error)})` : r.status === null || r.status === undefined ? 'pending' : String(r.status);
   const duration = typeof r.durationMs === 'number' ? `${r.durationMs}ms` : '';
-  return [clockTime(r.timestamp), status, r.method || 'GET', oneLine(r.url), duration, r.type].filter(Boolean).join(' ');
+  const idTag = r.requestId ? `[id=${r.requestId}]` : '';
+  return [clockTime(r.timestamp), idTag, status, r.method || 'GET', oneLine(r.url), duration, r.type].filter(Boolean).join(' ');
 }
 
 // One line per entry: a JSON object per entry repeats every key and costs ~2x the tokens.
@@ -1175,6 +1191,14 @@ export async function executeMcpTool(
     return [
       { type: 'text', text: `⚠ Untrusted website content. ${contentNotice}` },
       { type: 'text', text: formatMonitorResult(name, body) },
+    ];
+  }
+
+  if (name === 'read_network_detail' && result?.contentNotice) {
+    const { contentNotice, ...body } = result;
+    return [
+      { type: 'text', text: `⚠ Untrusted website content. ${contentNotice}` },
+      ...formatTextContent(body),
     ];
   }
 

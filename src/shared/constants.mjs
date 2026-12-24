@@ -23,6 +23,7 @@ export const READ_ONLY_TOOLS = new Set([
   'get_page_text',
   'read_console_messages',
   'read_network_requests',
+  'read_network_detail',
   'shortcuts_list',
   'debug',
   'debug_timings',

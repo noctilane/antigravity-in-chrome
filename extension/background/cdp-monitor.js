@@ -1,7 +1,37 @@
 // Browser-side (CDP) console/network capture. Unlike the MAIN-world page monitors, the page
 // cannot read, clear, or forge these buffers; it can only emit genuine console output.
 const MAX_BUFFER = 500;
+const MAX_POST_DATA_CHARS = 4_000;
+const MAX_RESPONSE_BODY_CHARS = 64_000;
+const DEFAULT_RESPONSE_BODY_CHARS = 16_000;
+const MAX_TOTAL_NET_BUFFER_BYTES = 10 * 1024 * 1024;
+const MAX_RESOURCE_NET_BUFFER_BYTES = 2 * 1024 * 1024;
 const ERROR_LEVELS = new Set(['error', 'exception', 'unhandledrejection', 'assert']);
+const SENSITIVE_HEADER_NAMES = new Set([
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'set-cookie',
+  'x-api-key',
+  'x-auth-token',
+  'x-csrf-token',
+  'x-xsrf-token',
+]);
+
+export function maskHeaders(headers) {
+  if (!headers || typeof headers !== 'object') return {};
+  const out = {};
+  for (const [key, value] of Object.entries(headers)) {
+    out[key] = SENSITIVE_HEADER_NAMES.has(key.toLowerCase()) ? '[REDACTED]' : String(value ?? '');
+  }
+  return out;
+}
+
+function clipText(value, maxChars) {
+  if (typeof value !== 'string') return { text: undefined, truncated: false, originalChars: 0 };
+  if (value.length <= maxChars) return { text: value, truncated: false, originalChars: value.length };
+  return { text: value.slice(0, maxChars), truncated: true, originalChars: value.length };
+}
 
 const CONSOLE_TYPE_TO_LEVEL = {
   log: 'log',
@@ -46,7 +76,7 @@ export class CdpMonitor {
   constructor({ chromeApi, cdpInput }) {
     this.chrome = chromeApi;
     this.cdpInput = cdpInput;
-    this._tabs = new Map(); // tabId -> { since, active, console: [], network: [], requests: Map }
+    this._tabs = new Map(); // tabId -> { since, active, console: [], network: [], requests: Map, details: Map }
     this._ensuring = new Map(); // tabId -> in-flight ensure() promise
 
     this.chrome.debugger?.onEvent?.addListener?.((source, method, params) => {
@@ -80,7 +110,7 @@ export class CdpMonitor {
   async _enable(tabId) {
     let state = this._tabs.get(tabId);
     if (!state) {
-      state = { since: null, active: false, console: [], network: [], requests: new Map() };
+      state = { since: null, active: false, console: [], network: [], requests: new Map(), details: new Map() };
       this._tabs.set(tabId, state);
     }
     this.cdpInput.pin(tabId);
@@ -91,8 +121,11 @@ export class CdpMonitor {
     try {
       await this.cdpInput.sendCdp(tabId, 'Runtime.enable');
       await this.cdpInput.sendCdp(tabId, 'Log.enable');
-      // 0-byte buffers: metadata events only, no response bodies retained.
-      await this.cdpInput.sendCdp(tabId, 'Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0 });
+      // Bounded buffers allow on-demand Network.getResponseBody without unbounded memory growth.
+      await this.cdpInput.sendCdp(tabId, 'Network.enable', {
+        maxTotalBufferSize: MAX_TOTAL_NET_BUFFER_BYTES,
+        maxResourceBufferSize: MAX_RESOURCE_NET_BUFFER_BYTES,
+      });
     } catch (err) {
       state.active = false;
       this.cdpInput.unpin(tabId);
@@ -143,6 +176,7 @@ export class CdpMonitor {
       });
     } else if (method === 'Network.requestWillBeSent') {
       const entry = {
+        requestId: p.requestId,
         type: (p.type || 'other').toLowerCase(),
         method: p.request?.method || 'GET',
         url: p.request?.url || '',
@@ -151,6 +185,29 @@ export class CdpMonitor {
         timestamp: Math.round((p.wallTime || Date.now() / 1000) * 1000),
         _start: p.timestamp,
       };
+      const post = clipText(p.request?.postData, MAX_POST_DATA_CHARS);
+      state.details.set(p.requestId, {
+        requestId: p.requestId,
+        type: entry.type,
+        method: entry.method,
+        url: entry.url,
+        timestamp: entry.timestamp,
+        requestHeaders: maskHeaders(p.request?.headers),
+        ...(post.text !== undefined
+          ? {
+              postData: post.text,
+              ...(post.truncated ? { postDataTruncated: true, postDataOriginalChars: post.originalChars } : {}),
+            }
+          : {}),
+        status: null,
+        statusText: '',
+        ok: null,
+        mimeType: undefined,
+        responseHeaders: {},
+      });
+      if (state.details.size > MAX_BUFFER) {
+        state.details.delete(state.details.keys().next().value);
+      }
       state.requests.set(p.requestId, entry);
       // Long-lived/never-finished requests (SSE, websockets) must not grow the map forever.
       if (state.requests.size > MAX_BUFFER) {
@@ -164,18 +221,38 @@ export class CdpMonitor {
         entry.ok = entry.status !== null && entry.status >= 200 && entry.status < 400;
         entry.mimeType = p.response?.mimeType;
       }
+      const detail = state.details.get(p.requestId);
+      if (detail) {
+        detail.status = p.response?.status ?? null;
+        detail.statusText = p.response?.statusText || '';
+        detail.ok = detail.status !== null && detail.status >= 200 && detail.status < 400;
+        detail.mimeType = p.response?.mimeType;
+        detail.responseHeaders = maskHeaders(p.response?.headers);
+        if (p.response?.protocol) detail.protocol = p.response.protocol;
+        if (p.response?.remoteIPAddress) detail.remoteIPAddress = p.response.remoteIPAddress;
+      }
     } else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
       const entry = state.requests.get(p.requestId);
+      const detail = state.details.get(p.requestId);
       if (entry) {
         if (entry._start !== undefined && p.timestamp !== undefined) {
           entry.durationMs = Math.round((p.timestamp - entry._start) * 1000);
+          if (detail) detail.durationMs = entry.durationMs;
         }
         if (method === 'Network.loadingFailed') {
           entry.ok = false;
           entry.status ??= 0;
           entry.error = p.canceled ? 'canceled' : p.errorText;
+          if (detail) {
+            detail.ok = false;
+            detail.status ??= 0;
+            detail.error = entry.error;
+          }
         }
         state.requests.delete(p.requestId);
+      }
+      if (detail && method === 'Network.loadingFinished' && typeof p.encodedDataLength === 'number') {
+        detail.encodedDataLength = p.encodedDataLength;
       }
     }
   }
@@ -203,7 +280,34 @@ export class CdpMonitor {
     if (clear && state) {
       state.network.length = 0;
       state.requests.clear();
+      state.details.clear();
     }
     return { since: state?.since ?? null, requests };
+  }
+
+  async readNetworkDetail(tabId, requestId, { includeBody = true, maxBodyChars = DEFAULT_RESPONSE_BODY_CHARS } = {}) {
+    const state = this._tabs.get(tabId);
+    const detail = state?.details?.get(requestId);
+    if (!detail) {
+      throw new Error(`Network request not found or evicted: ${requestId}`);
+    }
+    const out = { ...detail };
+    if (includeBody && state?.active) {
+      const cap = Math.min(MAX_RESPONSE_BODY_CHARS, Math.max(256, Number(maxBodyChars) || DEFAULT_RESPONSE_BODY_CHARS));
+      try {
+        const res = await this.cdpInput.sendCdp(tabId, 'Network.getResponseBody', { requestId });
+        const rawBody = typeof res?.body === 'string' ? res.body : '';
+        const clipped = clipText(rawBody, cap);
+        out.base64Encoded = Boolean(res?.base64Encoded);
+        out.body = clipped.text ?? '';
+        if (clipped.truncated) {
+          out.bodyTruncated = true;
+          out.bodyOriginalChars = clipped.originalChars;
+        }
+      } catch (err) {
+        out.bodyError = err?.message || 'Response body unavailable';
+      }
+    }
+    return out;
   }
 }
