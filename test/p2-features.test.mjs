@@ -115,3 +115,40 @@ test('P2-11: emulate applies viewport, media, timezone, locale overrides and res
   await assert.rejects(() => rt.dispatchCommand('emulate', { tabId: 10 }), /at least one override/);
 });
 
+test('P2-12: save_as_pdf exports PDF inside workspace roots and rejects escapes or non-.pdf paths', async () => {
+  const { createExtensionRuntime } = await import('../extension/background/service-worker.js');
+  const { executeMcpTool } = await import('../src/mcp/tools.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-pdf-test-'));
+  const wsDir = path.join(tmpDir, 'workspace');
+  fs.mkdirSync(wsDir, { recursive: true });
+  try {
+    const mock = createRuntimeMock();
+    const rt = createExtensionRuntime({ chromeApi: mock.api });
+    await rt.init();
+    const bridge = { callExtension: (method, params) => rt.dispatchCommand(method, params) };
+    const getClientRoots = async () => [{ uri: pathToFileURL(wsDir).href, name: 'ws' }];
+
+    const outPath = path.join(wsDir, 'out', 'invoice.pdf');
+    const res = JSON.parse(
+      (await executeMcpTool(bridge, 'save_as_pdf', { tabId: 10, outputPath: outPath, landscape: true, scale: 0.9 }, { getClientRoots }))[0].text,
+    );
+    assert.equal(res.saved, true);
+    assert.equal(fs.readFileSync(outPath, 'utf8'), '%PDF-1.4\n%%EOF');
+    const call = mock.cdpCalls.find((c) => c.method === 'Page.printToPDF');
+    assert.equal(call.params.landscape, true);
+    assert.equal(call.params.scale, 0.9);
+
+    await assert.rejects(
+      () => executeMcpTool(bridge, 'save_as_pdf', { tabId: 10, outputPath: path.join(wsDir, 'bad.txt') }, { getClientRoots }),
+      /\.pdf/,
+    );
+    await assert.rejects(
+      () => executeMcpTool(bridge, 'save_as_pdf', { tabId: 10, outputPath: path.join(tmpDir, 'escape.pdf') }, { getClientRoots }),
+      /only writes inside the project directory/,
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+

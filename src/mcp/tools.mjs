@@ -797,6 +797,29 @@ export const TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    name: 'save_as_pdf',
+    description:
+      'Export the current page as a PDF via CDP Page.printToPDF and save it strictly inside the project workspace.',
+    inputSchema: {
+      type: 'object',
+      required: ['tabId'],
+      properties: {
+        tabId: { type: 'number', description: 'Target Chrome tabId.' },
+        outputPath: {
+          type: 'string',
+          description: 'Destination .pdf path inside the project workspace (defaults to <root>/page-<timestamp>.pdf).',
+        },
+        landscape: { type: 'boolean', description: 'Paper orientation (default false).' },
+        printBackground: { type: 'boolean', description: 'Print background graphics (default true).' },
+        scale: { type: 'number', description: 'Scale of the webpage rendering (0.1-2, default 1).' },
+        paperWidth: { type: 'number', description: 'Paper width in inches.' },
+        paperHeight: { type: 'number', description: 'Paper height in inches.' },
+        pageRanges: { type: 'string', description: 'Paper ranges to print, e.g., "1-3,5".' },
+        preferCSSPageSize: { type: 'boolean', description: 'Use @page CSS size when defined (default false).' },
+      },
+    },
+  },
 ];
 
 // Compact JSON: pretty-printing costs the model 30-50% more tokens for the same data.
@@ -941,6 +964,24 @@ export async function executeMcpTool(
     }
     const res = await bridgeClient.callExtension('downloads', args);
     return formatTextContent(res);
+  }
+
+  if (name === 'save_as_pdf') {
+    const roots = await resolveUploadRoots({ getClientRoots });
+    const defaultPath = roots.length > 0 ? path.join(roots[0], `page-${Date.now()}.pdf`) : '';
+    const outPath = assertWritablePathInsideRoots(args.outputPath || defaultPath, roots, {
+      extensions: ['.pdf'],
+      label: 'save_as_pdf',
+    });
+    const pdf = await bridgeClient.callExtension('save_as_pdf', args);
+    const buf = Buffer.from(pdf.base64Data, 'base64');
+    writeFileNoFollow(outPath, buf);
+    return formatTextContent({
+      saved: true,
+      outputPath: outPath,
+      bytes: buf.length,
+      mimeType: 'application/pdf',
+    });
   }
 
   if (name === 'audit_replay') {

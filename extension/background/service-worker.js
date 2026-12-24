@@ -1698,6 +1698,19 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
             reset: Boolean(params.reset),
           });
           break;
+        case 'save_as_pdf':
+          result = await withOverlaySuspended(params.tabId, { hide: true }, () =>
+            cdpInput.printToPdf(params.tabId, {
+              landscape: params.landscape,
+              printBackground: params.printBackground,
+              scale: params.scale,
+              paperWidth: params.paperWidth,
+              paperHeight: params.paperHeight,
+              pageRanges: params.pageRanges,
+              preferCSSPageSize: params.preferCSSPageSize,
+            }),
+          );
+          break;
         case 'upload_image': {
           const { frameId: upFrameId, innerRef: upInnerRef } = params.ref
             ? parseFrameRef(params.ref)

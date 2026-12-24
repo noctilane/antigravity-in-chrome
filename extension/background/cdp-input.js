@@ -962,6 +962,26 @@ export class CdpInputController {
     }
     return { emulated: true, tabId, applied };
   }
+
+  async printToPdf(
+    tabId,
+    { landscape = false, printBackground = true, scale = 1, paperWidth, paperHeight, pageRanges, preferCSSPageSize = false } = {},
+  ) {
+    const params = {
+      landscape: Boolean(landscape),
+      printBackground: printBackground !== false,
+      scale: Math.min(2, Math.max(0.1, Number(scale) || 1)),
+      preferCSSPageSize: Boolean(preferCSSPageSize),
+    };
+    if (typeof paperWidth === 'number' && Number.isFinite(paperWidth)) params.paperWidth = paperWidth;
+    if (typeof paperHeight === 'number' && Number.isFinite(paperHeight)) params.paperHeight = paperHeight;
+    if (typeof pageRanges === 'string' && pageRanges.trim()) params.pageRanges = pageRanges.trim();
+    const res = await this.sendCdp(tabId, 'Page.printToPDF', params);
+    if (typeof res?.data !== 'string' || !res.data) {
+      throw new Error('Page.printToPDF returned empty data');
+    }
+    return { base64Data: res.data, mimeType: 'application/pdf' };
+  }
 }
 
 /** Reads width/height from a base64 PNG's IHDR without decoding the image. */
