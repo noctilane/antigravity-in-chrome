@@ -54,7 +54,16 @@
         "<all_urls>"
       ],
       "js": [
-        "content/dom-agent.js",
+        "content/dom-agent.js"
+      ],
+      "all_frames": true,
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
         "content/overlay.js",
         "content/recorder.js"
       ],

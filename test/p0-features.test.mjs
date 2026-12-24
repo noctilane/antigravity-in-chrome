@@ -134,3 +134,119 @@ test('P0-1: TabGroupManager auto-adopts child tabs and popups from managed tabs 
   await assert.rejects(() => mgr.ensureManagedTab(popup.id), /not in the "Antigravity"/);
   mgr.handleTabRemoved(popup.id);
 });
+
+test('P0-2: read_page, find, form_input, and computer click pierce iframes with f<frameId>_ref_<n> namespacing and offsets', async () => {
+  const { createExtensionRuntime } = await import('../extension/background/service-worker.js');
+  const mock = createTabsChromeMock();
+  const cdpCalls = [];
+  const formCalls = [];
+
+  mock.api.runtime = { id: 'ckbboikabkmdigmlfbejkkcefbahifjc', sendMessage: async () => {}, onMessage: { addListener() {} } };
+  mock.api.storage = { local: { async get() { return {}; }, async set() {}, async remove() {} } };
+  mock.api.alarms = { create() {}, onAlarm: { addListener() {} } };
+  mock.api.sidePanel = { setPanelBehavior: async () => {} };
+  mock.api.action = { setBadgeText() {}, setBadgeBackgroundColor() {} };
+  mock.api.tabs.sendMessage = async () => {};
+  mock.api.debugger = {
+    async attach() {},
+    async detach() {},
+    async sendCommand(target, method, params = {}) {
+      cdpCalls.push({ tabId: target.tabId, method, params });
+      return {};
+    },
+    onEvent: { addListener() {} },
+    onDetach: { addListener() {} },
+  };
+
+  mock.api.scripting = {
+    executeScript: async ({ target, func, args = [] }) => {
+      if (target.allFrames) {
+        return [
+          {
+            frameId: 0,
+            result: {
+              url: 'https://checkout.example.com/',
+              value: {
+                title: 'Checkout',
+                url: 'https://checkout.example.com/',
+                viewportWidth: 1280,
+                viewportHeight: 800,
+                tree: '[ref_1] heading "Pay Now"',
+                matches: [{ ref: 'ref_1', role: 'heading', name: 'Pay Now', rect: { x: 10, y: 10, width: 100, height: 30 }, center: [60, 25] }],
+              },
+            },
+          },
+          {
+            frameId: 12,
+            result: {
+              url: 'https://pay.vendor.example/card',
+              value: {
+                title: 'Card Frame',
+                url: 'https://pay.vendor.example/card',
+                tree: '[ref_2] textbox "Card Number"',
+                matches: [{ ref: 'ref_2', role: 'textbox', name: 'Card Number', rect: { x: 15, y: 20, width: 200, height: 40 }, center: [115, 40] }],
+              },
+            },
+          },
+        ];
+      }
+      // Single-frame call (either frame 0 offset query or frame 12 interaction)
+      if (target.frameIds?.[0] === 12) {
+        const [fnName, params] = args;
+        if (fnName === 'formInput') {
+          formCalls.push({ frameId: 12, params });
+          return [{ frameId: 12, result: { value: { ref: params.ref, tag: 'input', value: params.value } } }];
+        }
+        if (fnName === 'locatePoint') {
+          return [{
+            frameId: 12,
+            result: {
+              value: {
+                found: true,
+                x: 115,
+                y: 40,
+                rect: { x: 15, y: 20, width: 200, height: 40 },
+                frameUrl: 'https://pay.vendor.example/card',
+              },
+            },
+          }];
+        }
+        if (fnName === 'readPage') {
+          return [{ frameId: 12, result: { value: { title: 'Card Frame', url: 'https://pay.vendor.example/card', tree: '[ref_2] textbox "Card Number"' } } }];
+        }
+      }
+      // Frame 0 offset probe
+      const src = func.toString();
+      if (src.includes('iframe, frame')) {
+        return [{ frameId: 0, result: { x: 300, y: 200, resolved: true } }];
+      }
+      return [{ frameId: 0, result: { width: 1280, height: 800 } }];
+    },
+  };
+
+  const runtime = createExtensionRuntime({ chromeApi: mock.api });
+  await runtime.init();
+  const { tabId } = await runtime.dispatchCommand('tabs_create', { url: 'https://checkout.example.com/' });
+
+  const page = await runtime.dispatchCommand('read_page', { tabId });
+  assert.equal(page.iframeCount, 1);
+  assert.match(page.tree, /\[f12_ref_2\] textbox "Card Number"/);
+  assert.match(page.tree, /--- iframe \[frameId=12\] Card Frame ---/);
+
+  const found = await runtime.dispatchCommand('find', { tabId, query: 'Card' });
+  const iframeMatch = found.matches.find((m) => m.ref === 'f12_ref_2');
+  assert.ok(iframeMatch);
+  assert.equal(iframeMatch.frameId, 12);
+  assert.deepEqual(iframeMatch.center, [415, 240]); // shifted by frame offset (300, 200)
+
+  const filled = await runtime.dispatchCommand('form_input', { tabId, ref: 'f12_ref_2', value: '4242' });
+  assert.equal(filled.ref, 'f12_ref_2');
+  assert.equal(filled.frameId, 12);
+  assert.equal(formCalls[0].params.ref, 'ref_2');
+
+  const clicked = await runtime.dispatchCommand('computer', { tabId, action: 'left_click', ref: 'f12_ref_2' });
+  assert.equal(clicked.x, 415);
+  assert.equal(clicked.y, 240);
+  await runtime.cdpInput.detachAll();
+});
+

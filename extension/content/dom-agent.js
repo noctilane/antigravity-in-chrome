@@ -1006,6 +1006,10 @@
     function locatePoint(params) {
       const { el, x, y, rect } = locateTarget(params);
       const result = { found: Boolean(el), x, y, rect };
+      const win = doc.defaultView || globalScope;
+      if (win && win.top && win.self && win.top !== win.self && doc.location?.href) {
+        result.frameUrl = doc.location.href;
+      }
       if (params?.ref && el) {
         const { warnings } = hitTestPoint({ x, y, ref: params.ref });
         if (warnings.length > 0) result.warnings = warnings;

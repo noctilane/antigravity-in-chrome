@@ -413,21 +413,131 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     }
   }
 
+  function parseFrameRef(ref) {
+    const str = String(ref || '');
+    const m = /^f(\d+)_(ref_\d+)$/.exec(str);
+    if (m) return { frameId: Number(m[1]), innerRef: m[2] };
+    return { frameId: 0, innerRef: str };
+  }
+
+  function namespaceFrameRefs(tree, frameId) {
+    if (!frameId || typeof tree !== 'string') return tree;
+    return tree.replace(/\[(ref_\d+)\]/g, `[f${frameId}_$1]`);
+  }
+
+  async function execInFrames(tabId, func, args = [], { frameIds, allFrames = false, timeoutMs = contentScriptTimeoutMs } = {}) {
+    const known = cdpInput.getDialog(tabId);
+    if (known) throw dialogBlockedError(known);
+
+    const target = allFrames ? { tabId, allFrames: true } : frameIds ? { tabId, frameIds } : { tabId };
+    let timer;
+    const timedOut = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(TIMED_OUT), timeoutMs);
+    });
+    try {
+      const results = await Promise.race([
+        chrome.scripting.executeScript({ target, world: 'ISOLATED', func, args }),
+        timedOut,
+      ]);
+      if (results === TIMED_OUT) {
+        const dialog = await cdpInput.probeDialog(tabId).catch(() => null);
+        if (dialog) throw dialogBlockedError(dialog);
+        throw new Error(`Page in tab ${tabId} did not respond within ${timeoutMs}ms.`);
+      }
+      return Array.isArray(results) ? results : [];
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function getFrameOffset(tabId, frameId, frameUrl = '') {
+    if (!frameId) return { x: 0, y: 0, resolved: true };
+    try {
+      const res = await execInContent(
+        tabId,
+        (targetUrl) => {
+          const iframes = [...document.querySelectorAll('iframe, frame')];
+          for (const frame of iframes) {
+            const src = frame.getAttribute('src') || frame.src || '';
+            let matches = false;
+            if (targetUrl && src) {
+              try {
+                matches = new URL(src, location.href).href === targetUrl || src === targetUrl;
+              } catch {
+                matches = src === targetUrl;
+              }
+            }
+            if (!matches && iframes.length === 1) matches = true;
+            if (matches) {
+              const r = frame.getBoundingClientRect();
+              return { x: Math.round(r.left), y: Math.round(r.top), resolved: true };
+            }
+          }
+          return { x: 0, y: 0, resolved: false };
+        },
+        [frameUrl],
+        'ISOLATED',
+        { timeoutMs: 2000 },
+      );
+      return res || { x: 0, y: 0, resolved: false };
+    } catch {
+      return { x: 0, y: 0, resolved: false };
+    }
+  }
+
   // One executeScript per DOM command: the presence check is folded into the call. Tabs
   // opened before the extension was installed/reloaded get the content scripts injected
   // on demand, then the call is retried once.
-  async function callAgent(tabId, fnName, params) {
+  async function callAgent(tabId, fnName, params, { frameId = 0 } = {}) {
     const invoke = (name, p) => {
       const agent = globalThis.__agyDomAgent;
       return agent ? { value: agent[name](p) } : { missing: true };
     };
-    let res = await execInContent(tabId, invoke, [fnName, params]);
+    const targetOpts = frameId ? { frameIds: [frameId] } : {};
+    let results = await execInFrames(tabId, invoke, [fnName, params], targetOpts);
+    let first = results[0];
+    if (!first) throw new Error(`Failed to execute content script in tab ${tabId}${frameId ? ` (frame ${frameId})` : ''}`);
+    let res = first.result;
     if (res?.missing) {
-      await chrome.scripting.executeScript({ target: { tabId }, files: ['content/dom-agent.js', 'content/overlay.js'] });
-      res = await execInContent(tabId, invoke, [fnName, params]);
+      const files = frameId ? ['content/dom-agent.js'] : ['content/dom-agent.js', 'content/overlay.js'];
+      await chrome.scripting.executeScript({ target: frameId ? { tabId, frameIds: [frameId] } : { tabId }, files });
+      results = await execInFrames(tabId, invoke, [fnName, params], targetOpts);
+      res = results[0]?.result;
       if (res?.missing) throw new Error(`Antigravity page agent could not be loaded in tab ${tabId}`);
     }
     return res?.value;
+  }
+
+  async function callAgentAllFrames(tabId, fnName, params) {
+    const invoke = (name, p) => {
+      const agent = globalThis.__agyDomAgent;
+      const url = globalThis.location?.href || '';
+      return agent ? { value: agent[name](p), url } : { missing: true, url };
+    };
+    let results;
+    try {
+      results = await execInFrames(tabId, invoke, [fnName, params], { allFrames: true });
+    } catch {
+      // Fallback to top frame if allFrames is rejected
+      const value = await callAgent(tabId, fnName, params, { frameId: 0 });
+      return [{ frameId: 0, value, url: value?.url || '' }];
+    }
+    if (results.length === 0) return [];
+    const out = [];
+    for (const r of results) {
+      const fid = r.frameId ?? 0;
+      if (r.result?.missing) {
+        try {
+          const val = await callAgent(tabId, fnName, params, { frameId: fid });
+          out.push({ frameId: fid, value: val, url: val?.url || r.result?.url || '' });
+        } catch {
+          // ignore unscriptable subframe (e.g. sandboxed blank iframe)
+        }
+      } else if (r.result?.value !== undefined) {
+        out.push({ frameId: fid, value: r.result.value, url: r.result.url || r.result.value?.url || '' });
+      }
+    }
+    return out;
   }
 
   async function callRecorder(tabId, fnName, params = {}) {
@@ -769,16 +879,29 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
 
   async function performComputerInput(params) {
     const { tabId, action, ref, coordinate, start_coordinate, text, modifiers, scroll_direction, scroll_amount, repeat } = params;
+    const { frameId, innerRef } = ref ? parseFrameRef(ref) : { frameId: 0, innerRef: ref };
+    const agentParams = ref ? { ...params, ref: innerRef } : params;
 
     let x = coordinate?.[0];
     let y = coordinate?.[1];
     let located = null;
     let warnings = [];
+    let frameOffset = { x: 0, y: 0, resolved: true };
     if (ref) {
-      located = await callAgent(tabId, 'locatePoint', { ref, coordinate });
+      located = await callAgent(tabId, 'locatePoint', { ref: innerRef, coordinate }, { frameId });
       if (located) {
-        x = located.x;
-        y = located.y;
+        if (frameId !== 0) {
+          frameOffset = await getFrameOffset(tabId, frameId, located.frameUrl || '');
+        }
+        x = located.x + (frameOffset.resolved ? frameOffset.x : 0);
+        y = located.y + (frameOffset.resolved ? frameOffset.y : 0);
+        if (located.rect && frameOffset.resolved && (frameOffset.x || frameOffset.y)) {
+          located.rect = {
+            ...located.rect,
+            x: located.rect.x + frameOffset.x,
+            y: located.rect.y + frameOffset.y,
+          };
+        }
         if (Array.isArray(located.warnings) && located.warnings.length > 0) {
           warnings = located.warnings;
         }
@@ -799,7 +922,19 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       if (located && located.found === false) {
         throw new Error(`Element "${ref}" not found for scroll_to`);
       }
-      return { scrolled: true, ref, x: located?.x, y: located?.y, rect: located?.rect };
+      return {
+        scrolled: true,
+        ref,
+        ...(frameId ? { frameId } : {}),
+        x: frameOffset.resolved ? x : located?.x,
+        y: frameOffset.resolved ? y : located?.y,
+        rect: located?.rect,
+      };
+    }
+
+    // If a subframe ref's top-level viewport offset could not be determined, run directly inside the frame.
+    if (ref && frameId !== 0 && !frameOffset.resolved && POINTER_ACTIONS.has(action)) {
+      return withWarnings(await callAgent(tabId, 'syntheticDomAction', agentParams, { frameId }));
     }
 
     if (action === 'left_click_drag' && (!Array.isArray(start_coordinate) || !Array.isArray(coordinate))) {
@@ -886,7 +1021,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         };
       }
       // Fallback to content-script synthetic action if debugger attachment is restricted
-      return callAgent(tabId, 'syntheticDomAction', params);
+      return callAgent(tabId, 'syntheticDomAction', agentParams, { frameId });
     }
 
     throw new Error(`Unsupported computer action: ${action}`);
@@ -975,19 +1110,87 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         case 'set_tab_focus':
           result = await tabManager.setTabFocus(params);
           break;
-        case 'read_page':
-          result = await callAgent(params.tabId, 'readPage', params);
+        case 'read_page': {
+          if (params.ref_id) {
+            const { frameId, innerRef } = parseFrameRef(params.ref_id);
+            const raw = await callAgent(params.tabId, 'readPage', { ...params, ref_id: innerRef }, { frameId });
+            result = frameId ? { ...raw, frameId, tree: namespaceFrameRefs(raw?.tree, frameId) } : raw;
+            break;
+          }
+          const frames = await callAgentAllFrames(params.tabId, 'readPage', params);
+          if (frames.length <= 1) {
+            const sole = frames[0];
+            result = sole ? (sole.frameId ? { ...sole.value, frameId: sole.frameId, tree: namespaceFrameRefs(sole.value?.tree, sole.frameId) } : sole.value) : { title: '', url: '', tree: '' };
+            break;
+          }
+          const top = frames.find((f) => f.frameId === 0) || frames[0];
+          const maxChars = Number(params.max_chars || 40000);
+          let combinedTree = top.frameId ? namespaceFrameRefs(top.value?.tree || '', top.frameId) : top.value?.tree || '';
+          const iframeCount = frames.filter((f) => f !== top).length;
+          for (const f of frames) {
+            if (f === top) continue;
+            const subTree = String(f.value?.tree || '').trim();
+            if (!subTree) continue;
+            const label = f.value?.title || f.url || f.value?.url || `frame ${f.frameId}`;
+            const section = `\n\n--- iframe [frameId=${f.frameId}] ${label} ---\n${namespaceFrameRefs(subTree, f.frameId)}`;
+            if (combinedTree.length + section.length <= maxChars) {
+              combinedTree += section;
+            } else {
+              const remain = maxChars - combinedTree.length;
+              if (remain > 80) combinedTree += `${section.slice(0, remain - 24)}\n... [truncated]`;
+              break;
+            }
+          }
+          result = { ...top.value, iframeCount, tree: combinedTree };
           break;
-        case 'find':
-          result = await callAgent(params.tabId, 'findElements', params);
+        }
+        case 'find': {
+          const frames = await callAgentAllFrames(params.tabId, 'findElements', params);
+          if (frames.length <= 1) {
+            const sole = frames[0];
+            if (sole?.frameId) {
+              const matches = (sole.value?.matches || []).map((m) => ({
+                ...m,
+                ref: `f${sole.frameId}_${m.ref}`,
+                frameId: sole.frameId,
+              }));
+              result = { ...sole.value, count: matches.length, matches };
+            } else {
+              result = sole?.value ?? { query: params.query, count: 0, matches: [] };
+            }
+            break;
+          }
+          const allMatches = [];
+          for (const f of frames) {
+            const offset = f.frameId ? await getFrameOffset(params.tabId, f.frameId, f.url) : { x: 0, y: 0, resolved: true };
+            for (const m of f.value?.matches || []) {
+              const nsRef = f.frameId ? `f${f.frameId}_${m.ref}` : m.ref;
+              const entry = {
+                ...m,
+                ref: nsRef,
+                ...(f.frameId ? { frameId: f.frameId } : {}),
+              };
+              if (f.frameId && offset.resolved && entry.rect) {
+                entry.rect = { ...entry.rect, x: entry.rect.x + offset.x, y: entry.rect.y + offset.y };
+                entry.center = [Math.round(entry.rect.x + entry.rect.width / 2), Math.round(entry.rect.y + entry.rect.height / 2)];
+              }
+              allMatches.push(entry);
+            }
+          }
+          const limited = allMatches.slice(0, 20);
+          result = { query: params.query, count: limited.length, matches: limited };
           break;
+        }
         case 'get_page_text':
           result = await callAgent(params.tabId, 'getPageText', params);
           break;
-        case 'form_input':
-          result = await callAgent(params.tabId, 'formInput', params);
+        case 'form_input': {
+          const { frameId, innerRef } = parseFrameRef(params.ref);
+          const raw = await callAgent(params.tabId, 'formInput', { ...params, ref: innerRef }, { frameId });
+          result = frameId ? { ...raw, ref: params.ref, frameId } : raw;
           await maybeRecordGifFrame(params.tabId);
           break;
+        }
         case 'computer':
           result = await handleComputer(params);
           if (params.action !== 'screenshot' && params.action !== 'zoom') {
@@ -1045,13 +1248,22 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           result = await readMonitored('network', params);
           break;
         case 'upload_image': {
-          if (Array.isArray(params.files) && params.files.every((f) => typeof f === 'string')) {
+          const { frameId: upFrameId, innerRef: upInnerRef } = params.ref
+            ? parseFrameRef(params.ref)
+            : { frameId: 0, innerRef: params.ref };
+          const upParams = params.ref ? { ...params, ref: upInnerRef } : params;
+          if (Array.isArray(upParams.files) && upParams.files.every((f) => typeof f === 'string')) {
             const marker = `agy_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-            const target = await callAgent(params.tabId, 'prepareFileTarget', {
-              ref: params.ref,
-              coordinate: params.coordinate,
-              marker,
-            });
+            const target = await callAgent(
+              upParams.tabId,
+              'prepareFileTarget',
+              {
+                ref: upParams.ref,
+                coordinate: upParams.coordinate,
+                marker,
+              },
+              { frameId: upFrameId },
+            );
             if (!target?.found || !target.isFileInput) {
               result = {
                 uploaded: false,
@@ -1061,17 +1273,18 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
               break;
             }
             try {
-              await cdpInput.setFileInputFiles(params.tabId, {
+              await cdpInput.setFileInputFiles(upParams.tabId, {
                 selector: target.selector,
-                files: params.files,
+                files: upParams.files,
               });
               result = {
                 uploaded: true,
                 mode: 'cdp-file-input',
-                fileCount: params.files.length,
-                fileNames: params.files.map(baseName),
+                fileCount: upParams.files.length,
+                fileNames: upParams.files.map(baseName),
+                ...(upFrameId ? { frameId: upFrameId } : {}),
               };
-              await maybeRecordGifFrame(params.tabId);
+              await maybeRecordGifFrame(upParams.tabId);
             } catch (err) {
               if (err instanceof DialogOpenedError) throw err;
               result = {
@@ -1080,12 +1293,12 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
                 reason: err?.message || String(err),
               };
             } finally {
-              await callAgent(params.tabId, 'clearFileTarget', { marker }).catch(() => {});
+              await callAgent(upParams.tabId, 'clearFileTarget', { marker }, { frameId: upFrameId }).catch(() => {});
             }
             break;
           }
-          if (Array.isArray(params.uploadIds)) {
-            const { uploadIds, fileNames, mimeTypes, ...rest } = params;
+          if (Array.isArray(upParams.uploadIds)) {
+            const { uploadIds, fileNames, mimeTypes, ...rest } = upParams;
             const resolvedFiles = uploadIds.map((entry, idx) => {
               if (entry && typeof entry === 'object') {
                 return {
@@ -1100,14 +1313,14 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
                 base64Data: takeUpload(entry),
               };
             });
-            result = await callAgent(params.tabId, 'uploadFile', { ...rest, files: resolvedFiles });
-            await maybeRecordGifFrame(params.tabId);
+            result = await callAgent(upParams.tabId, 'uploadFile', { ...rest, files: resolvedFiles }, { frameId: upFrameId });
+            await maybeRecordGifFrame(upParams.tabId);
             break;
           }
-          const { uploadId, ...rest } = params;
+          const { uploadId, ...rest } = upParams;
           const payload = uploadId ? { ...rest, base64Data: takeUpload(uploadId) } : rest;
-          result = await callAgent(params.tabId, 'uploadFile', payload);
-          await maybeRecordGifFrame(params.tabId);
+          result = await callAgent(upParams.tabId, 'uploadFile', payload, { frameId: upFrameId });
+          await maybeRecordGifFrame(upParams.tabId);
           break;
         }
         case 'gif_creator': {
