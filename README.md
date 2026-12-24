@@ -4,7 +4,7 @@ English | [한국어](./README.ko.md) | [日本語](./README.ja.md) | [简体中
 
 [Documentation & Interactive Tool Explorer →](https://noctilane.github.io/antigravity-in-chrome/)
 
-Lets Google Antigravity read and control your real Chromium browser, the way Claude in Chrome does. It ships as a Chrome extension (Manifest V3), a local bridge, an MCP server, and an Antigravity plugin with skills.
+Lets Google Antigravity read and control your real Chromium browser directly over a local bridge. It ships as a Chrome extension (Manifest V3), a native/WebSocket bridge, a 34-tool MCP server, and an Antigravity plugin with skills.
 
 It works inside your everyday browser profile, so your logins and cookies stay available. The agent can only touch tabs in the blue **Antigravity** tab group, and drives background tabs via CDP focus emulation without stealing your active tab or window focus.
 

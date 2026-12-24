@@ -145,8 +145,10 @@ test('installHost and uninstallHost work on POSIX temp dir', () => {
     assert.equal(res.wrapperPath, path.join(tmp, '.antigravity-in-chrome', 'bin', 'antigravity-chrome-host.sh'));
     assert.equal(fs.existsSync(res.wrapperPath), true);
 
-    const mode = fs.statSync(res.wrapperPath).mode & 0o777;
-    assert.equal(mode, 0o755);
+    if (process.platform !== 'win32') {
+      const mode = fs.statSync(res.wrapperPath).mode & 0o777;
+      assert.equal(mode, 0o755);
+    }
 
     const wrapperText = fs.readFileSync(res.wrapperPath, 'utf8');
     assert.equal(wrapperText, '#!/bin/sh\nexec "/usr/local/bin/node" "/repo/src/bridge/native-host.mjs" "$@"\n');
@@ -392,3 +394,33 @@ test('launchChromeBrowser falls back to Edge/Brave/Vivaldi/Opera when Chrome is 
   });
   assert.deepEqual(winRes, { launched: true, command: winBravePath, args: [] });
 });
+
+test('installAntigravityPlugin uses junction on win32 and dir on POSIX', async () => {
+  const { installAntigravityPlugin } = await import('../scripts/install-plugin.mjs');
+  const tmp = makeTempDir();
+  try {
+    const calls = [];
+    const fakeSymlink = (target, dest, type) => calls.push({ target, dest, type });
+
+    const winRes = installAntigravityPlugin({
+      pluginsRoot: tmp,
+      platform: 'win32',
+      symlinkSync: fakeSymlink,
+    });
+    assert.equal(winRes.installed, true);
+    assert.equal(winRes.linkType, 'junction');
+    assert.equal(calls.at(-1).type, 'junction');
+
+    const macRes = installAntigravityPlugin({
+      pluginsRoot: tmp,
+      platform: 'darwin',
+      symlinkSync: fakeSymlink,
+    });
+    assert.equal(macRes.installed, true);
+    assert.equal(macRes.linkType, 'dir');
+    assert.equal(calls.at(-1).type, 'dir');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
