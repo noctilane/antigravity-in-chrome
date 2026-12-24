@@ -962,7 +962,11 @@ export async function executeMcpTool(
         mime: dl.mime || undefined,
       });
     }
-    const res = await bridgeClient.callExtension('downloads', args);
+    const dlCallOpts =
+      args.action === 'wait'
+        ? { timeoutMs: Math.min(120_000, Math.max(100, Number(args.timeout_ms) || 30_000)) + 15_000 }
+        : undefined;
+    const res = await bridgeClient.callExtension('downloads', args, dlCallOpts);
     return formatTextContent(res);
   }
 
@@ -1224,7 +1228,16 @@ export async function executeMcpTool(
       ? { createIfEmpty: args.createIfEmpty !== false }
       : args;
 
-  const result = await bridgeClient.callExtension(name, effectiveArgs);
+  let callOpts;
+  if (name === 'request_user_action') {
+    const waitMs = Math.min(300_000, Math.max(1_000, Number(effectiveArgs.timeout_ms) || 120_000));
+    callOpts = { timeoutMs: waitMs + 15_000 };
+  } else if (name === 'wait_for') {
+    const waitMs = Math.min(60_000, Math.max(100, Number(effectiveArgs.timeout_ms) || 10_000));
+    callOpts = { timeoutMs: Math.max(90_000, waitMs + 15_000) };
+  }
+
+  const result = await bridgeClient.callExtension(name, effectiveArgs, callOpts);
 
   if (name === 'computer' && (args.action === 'screenshot' || args.action === 'zoom') && result?.base64Data) {
     const mimeType = result.mimeType || 'image/png';

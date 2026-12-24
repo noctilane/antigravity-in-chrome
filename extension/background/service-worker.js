@@ -272,6 +272,22 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     }
   }
 
+  async function sendOverlayPrompt(tabId, { requestId, message }) {
+    const payload = { type: 'agy:overlay-prompt', requestId, message };
+    try {
+      await chrome.tabs?.sendMessage?.(tabId, payload);
+      return true;
+    } catch {
+      try {
+        await chrome.scripting?.executeScript?.({ target: { tabId }, files: ['content/overlay.js'] });
+        await chrome.tabs?.sendMessage?.(tabId, payload);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+
   let shortcuts = [];
   let wsPort = DEFAULT_WS_PORT;
   let browserId = null;
@@ -1083,6 +1099,8 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       };
     }
 
+    const withWarnings = (res) => (warnings.length > 0 && res && typeof res === 'object' ? { ...res, warnings } : res);
+
     // If a subframe ref's top-level viewport offset could not be determined, run directly inside the frame.
     if (ref && frameId !== 0 && !frameOffset.resolved && POINTER_ACTIONS.has(action)) {
       return withWarnings(await callAgent(tabId, 'syntheticDomAction', agentParams, { frameId }));
@@ -1127,7 +1145,6 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       }
     }
 
-    const withWarnings = (res) => (warnings.length > 0 && res && typeof res === 'object' ? { ...res, warnings } : res);
     const trackDelta =
       action === 'left_click' ||
       action === 'right_click' ||
@@ -1668,14 +1685,12 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           const requestId = `ua_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
           const startedWait = Date.now();
           if (params.focus_window !== false) {
-            await tabManager.setTabFocus({ tabId, focusWindow: true }).catch(() => {});
+            await tabManager.setTabFocus({ tabId, focus_window: true }).catch(() => {});
           }
           const status = await new Promise((resolve) => {
             const timer = setTimeout(() => resolvePendingUserAction(requestId, 'timed_out'), timeoutMs);
-            pendingUserActions.set(requestId, { tabId, resolve, timer });
-            chrome.tabs
-              ?.sendMessage?.(tabId, { type: 'agy:overlay-prompt', requestId, message })
-              ?.catch?.(() => {});
+            pendingUserActions.set(requestId, { tabId, message, resolve, timer });
+            void sendOverlayPrompt(tabId, { requestId, message });
           }).finally(() => {
             chrome.tabs?.sendMessage?.(tabId, { type: 'agy:overlay-prompt-clear' })?.catch?.(() => {});
           });
@@ -2441,8 +2456,15 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     });
 
     // Tab dragged out of the Antigravity group by the user -> release the debugger.
-    // Also re-arm demo recorder across navigations inside managed tabs.
+    // Also re-arm demo recorder and re-display pending handoff prompts across navigations.
     chrome.tabs?.onUpdated?.addListener?.((tabId, changeInfo, tab) => {
+      if (changeInfo?.status === 'complete') {
+        for (const [reqId, entry] of pendingUserActions.entries()) {
+          if (entry.tabId === tabId) {
+            void sendOverlayPrompt(tabId, { requestId: reqId, message: entry.message });
+          }
+        }
+      }
       if (activeDemo && changeInfo?.status === 'complete') {
         void tabManager
           .ensureManagedTab(tabId)

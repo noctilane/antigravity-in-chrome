@@ -881,7 +881,6 @@
           }
           for (const opt of options) opt.selected = matched.includes(opt);
           const selectedValues = matched.map((o) => o.value);
-          if (matched[0]) setNativeValue(el, matched[0].value);
           dispatchBubblingEvent(el, 'input');
           dispatchBubblingEvent(el, 'change');
           return { ref, tag, multiple: true, values: selectedValues };
