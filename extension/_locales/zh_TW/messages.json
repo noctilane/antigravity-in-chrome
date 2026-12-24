@@ -81,7 +81,7 @@
     "message": "唯讀檢查會自動執行；點擊、瀏覽、表單編輯和 JS 需要在此核准。"
   },
   "modeAutoDesc": {
-    "message": "自動核准連結到 Antigravity 分頁群組之分頁內的操作，同時封鎖 Chrome 內部網址。"
+    "message": "在已連結分頁自動執行瀏覽、點擊與輸入；執行頁面 JS、上傳檔案或接受對話框前要求核准。"
   },
   "modeAutonomousDesc": {
     "message": "在受管理的分頁上執行所有工具呼叫，不需確認。"
@@ -193,5 +193,119 @@
   },
   "btnCancel": {
     "message": "取消"
+  },
+  "allowedDomainsLabel": {
+    "message": "已允許的網站"
+  },
+  "blockedDomainsLabel": {
+    "message": "已封鎖的網站"
+  },
+  "noAllowedDomains": {
+    "message": "尚無已允許的網站。"
+  },
+  "noBlockedDomains": {
+    "message": "尚無已封鎖的網站。"
+  },
+  "blockDomainPlaceholder": {
+    "message": "封鎖網域（例如 bank.example.com）"
+  },
+  "btnBlockDomain": {
+    "message": "封鎖"
+  },
+  "invalidDomainError": {
+    "message": "請輸入有效的網域名稱（例如 example.com）。"
+  },
+  "demoStatusRecording": {
+    "message": "● 錄製中 ($ID$) · $ACTIONS$ 項操作 · $NOTES$ 則備註",
+    "placeholders": {
+      "id": {
+        "content": "$1",
+        "example": "demo_1"
+      },
+      "actions": {
+        "content": "$2",
+        "example": "4"
+      },
+      "notes": {
+        "content": "$3",
+        "example": "1"
+      }
+    }
+  },
+  "demoStatusSaved": {
+    "message": "已儲存 $COUNT$ 筆",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "2"
+      }
+    }
+  },
+  "summaryComputer": {
+    "message": "在 $TARGET$ 執行 $ACTION$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "left_click"
+      },
+      "target": {
+        "content": "$2",
+        "example": "ref_3"
+      }
+    }
+  },
+  "summaryComputerAction": {
+    "message": "執行瀏覽器操作：$ACTION$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "left_click"
+      }
+    }
+  },
+  "summaryTabsCreate": {
+    "message": "開啟新分頁"
+  },
+  "summaryTabsClose": {
+    "message": "關閉或移出分頁"
+  },
+  "summaryDownloads": {
+    "message": "下載操作：$ACTION$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "copy_to_workspace"
+      }
+    }
+  },
+  "summaryEmulate": {
+    "message": "變更瀏覽器模擬設定"
+  },
+  "summarySavePdf": {
+    "message": "將頁面另存為 PDF"
+  },
+  "summaryNetworkBody": {
+    "message": "讀取網路回應內容"
+  },
+  "summaryFocusTab": {
+    "message": "切換至分頁 #$TAB$",
+    "placeholders": {
+      "tab": {
+        "content": "$1",
+        "example": "10"
+      }
+    }
+  },
+  "summaryShortcut": {
+    "message": "執行快捷方式 $NAME$",
+    "placeholders": {
+      "name": {
+        "content": "$1",
+        "example": "staging-smoke"
+      }
+    }
+  },
+  "summaryResizeWindow": {
+    "message": "調整瀏覽器視窗大小"
   }
 }

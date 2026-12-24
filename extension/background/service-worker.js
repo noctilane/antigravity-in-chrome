@@ -599,6 +599,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       stoppedByUser,
       permissionMode: permissions.mode,
       allowedDomains: [...permissions.allowedDomains],
+      blockedDomains: [...permissions.blockedDomains],
       pendingApprovals: permissions.listPending(),
       activityLog: activityLog.slice(0, 25),
       shortcuts,
@@ -3107,6 +3108,16 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
             return { ok: true };
           case 'agy:resolve-approval':
             await permissions.resolveApproval(msg.id, msg.decision);
+            return { ok: true };
+          case 'agy:revoke-allowed-domain':
+            await permissions.revokeAllowedDomain(msg.domain);
+            return { ok: true };
+          case 'agy:block-domain': {
+            const domain = await permissions.blockDomain(msg.domain);
+            return { ok: true, domain };
+          }
+          case 'agy:unblock-domain':
+            await permissions.unblockDomain(msg.domain);
             return { ok: true };
           case 'agy:save-shortcuts':
             shortcuts = Array.isArray(msg.shortcuts) ? msg.shortcuts : [];

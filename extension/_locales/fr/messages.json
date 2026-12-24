@@ -81,7 +81,7 @@
     "message": "L’inspection en lecture seule s’exécute automatiquement ; les clics, la navigation, la modification de formulaires et le JS doivent être approuvés ici."
   },
   "modeAutoDesc": {
-    "message": "Approuve les actions dans les onglets du groupe Antigravity tout en bloquant les URL internes de Chrome."
+    "message": "Exécute automatiquement navigation, clics et saisie sur les onglets liés ; demande validation pour JS, téléversements et confirmation de dialogues."
   },
   "modeAutonomousDesc": {
     "message": "Exécute tous les appels d’outils sur les onglets gérés sans demander de confirmation."
@@ -193,5 +193,119 @@
   },
   "btnCancel": {
     "message": "Annuler"
+  },
+  "allowedDomainsLabel": {
+    "message": "Sites autorisés"
+  },
+  "blockedDomainsLabel": {
+    "message": "Sites bloqués"
+  },
+  "noAllowedDomains": {
+    "message": "Aucun site autorisé."
+  },
+  "noBlockedDomains": {
+    "message": "Aucun site bloqué."
+  },
+  "blockDomainPlaceholder": {
+    "message": "Bloquer un domaine (ex. bank.example.com)"
+  },
+  "btnBlockDomain": {
+    "message": "Bloquer"
+  },
+  "invalidDomainError": {
+    "message": "Saisissez un nom de domaine valide (ex. example.com)."
+  },
+  "demoStatusRecording": {
+    "message": "● ENR ($ID$) · $ACTIONS$ actions · $NOTES$ notes",
+    "placeholders": {
+      "id": {
+        "content": "$1",
+        "example": "demo_1"
+      },
+      "actions": {
+        "content": "$2",
+        "example": "4"
+      },
+      "notes": {
+        "content": "$3",
+        "example": "1"
+      }
+    }
+  },
+  "demoStatusSaved": {
+    "message": "$COUNT$ enregistrés",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "2"
+      }
+    }
+  },
+  "summaryComputer": {
+    "message": "$ACTION$ sur $TARGET$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "left_click"
+      },
+      "target": {
+        "content": "$2",
+        "example": "ref_3"
+      }
+    }
+  },
+  "summaryComputerAction": {
+    "message": "Action navigateur : $ACTION$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "left_click"
+      }
+    }
+  },
+  "summaryTabsCreate": {
+    "message": "Ouvrir un nouvel onglet"
+  },
+  "summaryTabsClose": {
+    "message": "Fermer ou détacher l’onglet"
+  },
+  "summaryDownloads": {
+    "message": "Action de téléchargement : $ACTION$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "copy_to_workspace"
+      }
+    }
+  },
+  "summaryEmulate": {
+    "message": "Modifier l’émulation du navigateur"
+  },
+  "summarySavePdf": {
+    "message": "Enregistrer la page en PDF"
+  },
+  "summaryNetworkBody": {
+    "message": "Lire le corps de réponse réseau"
+  },
+  "summaryFocusTab": {
+    "message": "Activer l’onglet #$TAB$",
+    "placeholders": {
+      "tab": {
+        "content": "$1",
+        "example": "10"
+      }
+    }
+  },
+  "summaryShortcut": {
+    "message": "Exécuter le raccourci $NAME$",
+    "placeholders": {
+      "name": {
+        "content": "$1",
+        "example": "staging-smoke"
+      }
+    }
+  },
+  "summaryResizeWindow": {
+    "message": "Redimensionner la fenêtre"
   }
 }

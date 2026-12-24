@@ -81,7 +81,7 @@
     "message": "Read-only inspection runs automatically; clicks, navigation, form edits, and JS require approval here."
   },
   "modeAutoDesc": {
-    "message": "Approves actions inside tabs attached to the Antigravity tab group while blocking internal Chrome URLs."
+    "message": "Auto-runs browsing, clicks, and typing on attached tabs; asks before page JS, file uploads, or accepting dialogs."
   },
   "modeAutonomousDesc": {
     "message": "Runs all tool calls on managed tabs without confirmation prompts."
@@ -193,5 +193,119 @@
   },
   "btnCancel": {
     "message": "Cancel"
+  },
+  "allowedDomainsLabel": {
+    "message": "Allowed Sites"
+  },
+  "blockedDomainsLabel": {
+    "message": "Blocked Sites"
+  },
+  "noAllowedDomains": {
+    "message": "No sites allowed yet."
+  },
+  "noBlockedDomains": {
+    "message": "No sites blocked."
+  },
+  "blockDomainPlaceholder": {
+    "message": "Block domain (e.g. bank.example.com)"
+  },
+  "btnBlockDomain": {
+    "message": "Block"
+  },
+  "invalidDomainError": {
+    "message": "Enter a valid domain name (e.g. example.com)."
+  },
+  "demoStatusRecording": {
+    "message": "● REC ($ID$) · $ACTIONS$ actions · $NOTES$ notes",
+    "placeholders": {
+      "id": {
+        "content": "$1",
+        "example": "demo_1"
+      },
+      "actions": {
+        "content": "$2",
+        "example": "4"
+      },
+      "notes": {
+        "content": "$3",
+        "example": "1"
+      }
+    }
+  },
+  "demoStatusSaved": {
+    "message": "$COUNT$ saved",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "2"
+      }
+    }
+  },
+  "summaryComputer": {
+    "message": "$ACTION$ on $TARGET$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "left_click"
+      },
+      "target": {
+        "content": "$2",
+        "example": "ref_3"
+      }
+    }
+  },
+  "summaryComputerAction": {
+    "message": "Run browser action: $ACTION$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "left_click"
+      }
+    }
+  },
+  "summaryTabsCreate": {
+    "message": "Open a new tab"
+  },
+  "summaryTabsClose": {
+    "message": "Close or detach tab"
+  },
+  "summaryDownloads": {
+    "message": "Download action: $ACTION$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "copy_to_workspace"
+      }
+    }
+  },
+  "summaryEmulate": {
+    "message": "Change browser emulation"
+  },
+  "summarySavePdf": {
+    "message": "Save page as PDF"
+  },
+  "summaryNetworkBody": {
+    "message": "Read network response body"
+  },
+  "summaryFocusTab": {
+    "message": "Focus tab #$TAB$",
+    "placeholders": {
+      "tab": {
+        "content": "$1",
+        "example": "10"
+      }
+    }
+  },
+  "summaryShortcut": {
+    "message": "Execute shortcut $NAME$",
+    "placeholders": {
+      "name": {
+        "content": "$1",
+        "example": "staging-smoke"
+      }
+    }
+  },
+  "summaryResizeWindow": {
+    "message": "Resize browser window"
   }
 }

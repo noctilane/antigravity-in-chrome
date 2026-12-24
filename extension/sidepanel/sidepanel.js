@@ -23,6 +23,11 @@ const els = {
   approvalsList: document.getElementById('approvals-list'),
   modeBtns: [...document.querySelectorAll('.seg-btn')],
   modeDesc: document.getElementById('mode-desc'),
+  allowedDomainsList: document.getElementById('allowed-domains-list'),
+  blockedDomainsList: document.getElementById('blocked-domains-list'),
+  blockDomainForm: document.getElementById('block-domain-form'),
+  blockDomainInput: document.getElementById('block-domain-input'),
+  domainError: document.getElementById('domain-error'),
   shortcutForm: document.getElementById('shortcut-form'),
   shortcutName: document.getElementById('shortcut-name'),
   shortcutPrompt: document.getElementById('shortcut-prompt'),
@@ -51,6 +56,32 @@ function sendBg(msg) {
   return new Promise((resolve) => {
     chrome.runtime.sendMessage(msg, (res) => resolve(res || { ok: false }));
   });
+}
+
+function renderDomainChips(listEl, domains, { emptyKey, chipClass = '', onRemove }) {
+  if (!listEl) return;
+  listEl.innerHTML = '';
+  if (!domains || domains.length === 0) {
+    const empty = document.createElement('li');
+    empty.className = 'hint';
+    empty.textContent = t(emptyKey);
+    listEl.appendChild(empty);
+    return;
+  }
+  for (const domain of domains) {
+    const li = document.createElement('li');
+    li.className = `chip ${chipClass}`.trim();
+    const label = document.createElement('span');
+    label.textContent = domain;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'chip-remove';
+    btn.textContent = '×';
+    btn.setAttribute('aria-label', domain);
+    btn.onclick = () => onRemove(domain);
+    li.append(label, btn);
+    listEl.appendChild(li);
+  }
 }
 
 function render(state, context) {
@@ -84,6 +115,22 @@ function render(state, context) {
     btn.classList.toggle('active', btn.dataset.mode === state.permissionMode);
   }
   els.modeDesc.textContent = MODE_DESCRIPTION_KEYS[state.permissionMode] ? t(MODE_DESCRIPTION_KEYS[state.permissionMode]) : '';
+
+  renderDomainChips(els.allowedDomainsList, state.allowedDomains || [], {
+    emptyKey: 'noAllowedDomains',
+    onRemove: async (domain) => {
+      await sendBg({ type: 'agy:revoke-allowed-domain', domain });
+      await refresh();
+    },
+  });
+  renderDomainChips(els.blockedDomainsList, state.blockedDomains || [], {
+    emptyKey: 'noBlockedDomains',
+    chipClass: 'chip-blocked',
+    onRemove: async (domain) => {
+      await sendBg({ type: 'agy:unblock-domain', domain });
+      await refresh();
+    },
+  });
 
   // Approvals
   const pending = state.pendingApprovals || [];
@@ -194,9 +241,18 @@ function render(state, context) {
   }
   if (els.demoStatus) {
     if (state.demoRecording) {
-      els.demoStatus.textContent = `● REC (${state.demoRecording.id}) · ${state.demoRecording.behaviorCount} actions · ${state.demoRecording.narrationCount} notes`;
+      els.demoStatus.textContent = t(
+        'demoStatusRecording',
+        [
+          String(state.demoRecording.id),
+          String(state.demoRecording.behaviorCount),
+          String(state.demoRecording.narrationCount),
+        ],
+        `● REC (${state.demoRecording.id}) · ${state.demoRecording.behaviorCount} actions · ${state.demoRecording.narrationCount} notes`,
+      );
     } else {
-      els.demoStatus.textContent = `${state.savedDemosCount || 0} saved`;
+      const savedCount = String(state.savedDemosCount || 0);
+      els.demoStatus.textContent = t('demoStatusSaved', [savedCount], `${savedCount} saved`);
     }
   }
   if (!demoRecordingActive && speechRec) {
@@ -295,6 +351,26 @@ for (const btn of els.modeBtns) {
     await refresh();
   });
 }
+
+els.blockDomainForm?.addEventListener('submit', async (evt) => {
+  evt.preventDefault();
+  const domain = els.blockDomainInput?.value.trim();
+  if (!domain) return;
+  const res = await sendBg({ type: 'agy:block-domain', domain });
+  if (!res?.ok) {
+    if (els.domainError) {
+      els.domainError.textContent = res?.error || t('invalidDomainError');
+      els.domainError.classList.remove('hidden');
+    }
+    return;
+  }
+  if (els.domainError) {
+    els.domainError.textContent = '';
+    els.domainError.classList.add('hidden');
+  }
+  if (els.blockDomainInput) els.blockDomainInput.value = '';
+  await refresh();
+});
 
 els.shortcutForm.addEventListener('submit', async (evt) => {
   evt.preventDefault();

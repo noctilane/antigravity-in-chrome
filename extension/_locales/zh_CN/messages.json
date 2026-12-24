@@ -81,7 +81,7 @@
     "message": "只读检查会自动运行；点击、导航、表单编辑和 JS 需要在此批准。"
   },
   "modeAutoDesc": {
-    "message": "自动批准关联到 Antigravity 标签页分组的标签页中的操作，同时阻止 Chrome 内部 URL。"
+    "message": "在已连接标签页自动执行浏览、点击和输入；执行页面 JS、上传文件或确认对话框前请求审批。"
   },
   "modeAutonomousDesc": {
     "message": "在受管理的标签页上执行所有工具调用，无需确认。"
@@ -193,5 +193,119 @@
   },
   "btnCancel": {
     "message": "取消"
+  },
+  "allowedDomainsLabel": {
+    "message": "已允许的站点"
+  },
+  "blockedDomainsLabel": {
+    "message": "已阻止的站点"
+  },
+  "noAllowedDomains": {
+    "message": "暂无已允许的站点。"
+  },
+  "noBlockedDomains": {
+    "message": "暂无已阻止的站点。"
+  },
+  "blockDomainPlaceholder": {
+    "message": "阻止域名（例如 bank.example.com）"
+  },
+  "btnBlockDomain": {
+    "message": "阻止"
+  },
+  "invalidDomainError": {
+    "message": "请输入有效的域名（例如 example.com）。"
+  },
+  "demoStatusRecording": {
+    "message": "● 录制中 ($ID$) · $ACTIONS$ 个操作 · $NOTES$ 条备注",
+    "placeholders": {
+      "id": {
+        "content": "$1",
+        "example": "demo_1"
+      },
+      "actions": {
+        "content": "$2",
+        "example": "4"
+      },
+      "notes": {
+        "content": "$3",
+        "example": "1"
+      }
+    }
+  },
+  "demoStatusSaved": {
+    "message": "已保存 $COUNT$ 条",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "2"
+      }
+    }
+  },
+  "summaryComputer": {
+    "message": "在 $TARGET$ 上执行 $ACTION$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "left_click"
+      },
+      "target": {
+        "content": "$2",
+        "example": "ref_3"
+      }
+    }
+  },
+  "summaryComputerAction": {
+    "message": "执行浏览器操作：$ACTION$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "left_click"
+      }
+    }
+  },
+  "summaryTabsCreate": {
+    "message": "打开新标签页"
+  },
+  "summaryTabsClose": {
+    "message": "关闭或移出标签页"
+  },
+  "summaryDownloads": {
+    "message": "下载操作：$ACTION$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "copy_to_workspace"
+      }
+    }
+  },
+  "summaryEmulate": {
+    "message": "更改浏览器模拟设置"
+  },
+  "summarySavePdf": {
+    "message": "将页面保存为 PDF"
+  },
+  "summaryNetworkBody": {
+    "message": "读取网络响应正文"
+  },
+  "summaryFocusTab": {
+    "message": "聚焦标签页 #$TAB$",
+    "placeholders": {
+      "tab": {
+        "content": "$1",
+        "example": "10"
+      }
+    }
+  },
+  "summaryShortcut": {
+    "message": "运行快捷指令 $NAME$",
+    "placeholders": {
+      "name": {
+        "content": "$1",
+        "example": "staging-smoke"
+      }
+    }
+  },
+  "summaryResizeWindow": {
+    "message": "调整浏览器窗口大小"
   }
 }

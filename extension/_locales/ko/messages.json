@@ -81,7 +81,7 @@
     "message": "읽기 전용 조회는 자동으로 실행되고, 클릭·이동·폼 수정·JS는 여기서 승인해야 합니다."
   },
   "modeAutoDesc": {
-    "message": "Antigravity 탭 그룹에 연결된 탭 안의 작업을 자동 승인하며, Chrome 내부 URL은 차단합니다."
+    "message": "연결된 탭의 일반 탐색·클릭·입력은 자동 실행하고, 페이지 JS·파일 업로드·대화상자 수락은 승인을 요청합니다."
   },
   "modeAutonomousDesc": {
     "message": "관리 중인 탭에서 모든 도구 호출을 확인 없이 실행합니다."
@@ -193,5 +193,119 @@
   },
   "btnCancel": {
     "message": "취소"
+  },
+  "allowedDomainsLabel": {
+    "message": "허용된 사이트"
+  },
+  "blockedDomainsLabel": {
+    "message": "차단된 사이트"
+  },
+  "noAllowedDomains": {
+    "message": "허용된 사이트가 없습니다."
+  },
+  "noBlockedDomains": {
+    "message": "차단된 사이트가 없습니다."
+  },
+  "blockDomainPlaceholder": {
+    "message": "차단할 도메인 (예: bank.example.com)"
+  },
+  "btnBlockDomain": {
+    "message": "차단"
+  },
+  "invalidDomainError": {
+    "message": "올바른 도메인 이름을 입력하세요 (예: example.com)."
+  },
+  "demoStatusRecording": {
+    "message": "● 녹화 중 ($ID$) · 동작 $ACTIONS$건 · 메모 $NOTES$건",
+    "placeholders": {
+      "id": {
+        "content": "$1",
+        "example": "demo_1"
+      },
+      "actions": {
+        "content": "$2",
+        "example": "4"
+      },
+      "notes": {
+        "content": "$3",
+        "example": "1"
+      }
+    }
+  },
+  "demoStatusSaved": {
+    "message": "저장된 데모 $COUNT$건",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "2"
+      }
+    }
+  },
+  "summaryComputer": {
+    "message": "$TARGET$에서 $ACTION$ 실행",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "left_click"
+      },
+      "target": {
+        "content": "$2",
+        "example": "ref_3"
+      }
+    }
+  },
+  "summaryComputerAction": {
+    "message": "브라우저 동작 실행: $ACTION$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "left_click"
+      }
+    }
+  },
+  "summaryTabsCreate": {
+    "message": "새 탭 열기"
+  },
+  "summaryTabsClose": {
+    "message": "탭 닫기 또는 분리"
+  },
+  "summaryDownloads": {
+    "message": "다운로드 작업: $ACTION$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "copy_to_workspace"
+      }
+    }
+  },
+  "summaryEmulate": {
+    "message": "브라우저 에뮬레이션 변경"
+  },
+  "summarySavePdf": {
+    "message": "페이지를 PDF로 저장"
+  },
+  "summaryNetworkBody": {
+    "message": "네트워크 응답 본문 읽기"
+  },
+  "summaryFocusTab": {
+    "message": "#$TAB$ 탭으로 전환",
+    "placeholders": {
+      "tab": {
+        "content": "$1",
+        "example": "10"
+      }
+    }
+  },
+  "summaryShortcut": {
+    "message": "단축키 실행: $NAME$",
+    "placeholders": {
+      "name": {
+        "content": "$1",
+        "example": "staging-smoke"
+      }
+    }
+  },
+  "summaryResizeWindow": {
+    "message": "브라우저 창 크기 조정"
   }
 }

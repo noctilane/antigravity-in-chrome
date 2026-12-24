@@ -81,7 +81,7 @@
     "message": "読み取り専用の確認は自動で実行され、クリック・移動・フォーム編集・JS はここで承認が必要です。"
   },
   "modeAutoDesc": {
-    "message": "Antigravity タブグループに接続されたタブ内の操作を自動承認し、Chrome 内部 URL はブロックします。"
+    "message": "接続済みタブの通常操作・クリック・入力を自動実行し、ページJS・ファイル送信・ダイアログ承諾のみ承認を求めます。"
   },
   "modeAutonomousDesc": {
     "message": "管理対象タブですべてのツール呼び出しを確認なしで実行します。"
@@ -193,5 +193,119 @@
   },
   "btnCancel": {
     "message": "キャンセル"
+  },
+  "allowedDomainsLabel": {
+    "message": "許可済みサイト"
+  },
+  "blockedDomainsLabel": {
+    "message": "ブロック済みサイト"
+  },
+  "noAllowedDomains": {
+    "message": "許可済みサイトはありません。"
+  },
+  "noBlockedDomains": {
+    "message": "ブロック済みサイトはありません。"
+  },
+  "blockDomainPlaceholder": {
+    "message": "ブロックするドメイン (例: bank.example.com)"
+  },
+  "btnBlockDomain": {
+    "message": "ブロック"
+  },
+  "invalidDomainError": {
+    "message": "有効なドメイン名を入力してください (例: example.com)。"
+  },
+  "demoStatusRecording": {
+    "message": "● 録画中 ($ID$) · 操作 $ACTIONS$件 · メモ $NOTES$件",
+    "placeholders": {
+      "id": {
+        "content": "$1",
+        "example": "demo_1"
+      },
+      "actions": {
+        "content": "$2",
+        "example": "4"
+      },
+      "notes": {
+        "content": "$3",
+        "example": "1"
+      }
+    }
+  },
+  "demoStatusSaved": {
+    "message": "$COUNT$件保存済み",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "2"
+      }
+    }
+  },
+  "summaryComputer": {
+    "message": "$TARGET$ で $ACTION$ を実行",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "left_click"
+      },
+      "target": {
+        "content": "$2",
+        "example": "ref_3"
+      }
+    }
+  },
+  "summaryComputerAction": {
+    "message": "ブラウザ操作を実行: $ACTION$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "left_click"
+      }
+    }
+  },
+  "summaryTabsCreate": {
+    "message": "新しいタブを開く"
+  },
+  "summaryTabsClose": {
+    "message": "タブを閉じるまたは分離"
+  },
+  "summaryDownloads": {
+    "message": "ダウンロード操作: $ACTION$",
+    "placeholders": {
+      "action": {
+        "content": "$1",
+        "example": "copy_to_workspace"
+      }
+    }
+  },
+  "summaryEmulate": {
+    "message": "ブラウザエミュレーションを変更"
+  },
+  "summarySavePdf": {
+    "message": "ページをPDFとして保存"
+  },
+  "summaryNetworkBody": {
+    "message": "ネットワーク応答本文を読み取る"
+  },
+  "summaryFocusTab": {
+    "message": "タブ #$TAB$ にフォーカス",
+    "placeholders": {
+      "tab": {
+        "content": "$1",
+        "example": "10"
+      }
+    }
+  },
+  "summaryShortcut": {
+    "message": "ショートカット実行: $NAME$",
+    "placeholders": {
+      "name": {
+        "content": "$1",
+        "example": "staging-smoke"
+      }
+    }
+  },
+  "summaryResizeWindow": {
+    "message": "ブラウザウィンドウのサイズ変更"
   }
 }

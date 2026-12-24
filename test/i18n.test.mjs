@@ -33,6 +33,7 @@ test('Every message key referenced by the extension exists', () => {
   for (const m of manifest.matchAll(/__MSG_(\w+)__/g)) refs.add(m[1]);
   for (const m of read('sidepanel/sidepanel.html').matchAll(/data-i18n(?:-placeholder|-title)?="(\w+)"/g)) refs.add(m[1]);
   for (const m of read('sidepanel/sidepanel.js').matchAll(/\bt\('(\w+)'/g)) refs.add(m[1]);
+  for (const m of read('sidepanel/sidepanel.js').matchAll(/emptyKey: '(\w+)'/g)) refs.add(m[1]);
   for (const m of read('sidepanel/sidepanel.js').matchAll(/: '(mode\w+Desc)'/g)) refs.add(m[1]);
   for (const m of read('content/overlay.js').matchAll(/msg\('(\w+)'/g)) refs.add(m[1]);
   for (const m of read('background/permissions.js').matchAll(/summaryKey: (?:[^'\n]*\? )?'(\w+)'(?: : '(\w+)')?/g)) {
