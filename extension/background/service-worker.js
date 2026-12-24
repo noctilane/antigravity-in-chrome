@@ -96,6 +96,48 @@ function detectBrowserName() {
 const TIMED_OUT = Symbol('timed-out');
 const POINTER_ACTIONS = new Set(['left_click', 'right_click', 'middle_click', 'double_click', 'triple_click', 'hover']);
 
+/**
+ * One readable line per user action of a recorded demo ("click button "Save" (#save)"), for
+ * the handoff prompt. The acted-on element lives in `anchor`; DOM-mutation entries are noise.
+ */
+export function summarizeDemoBehavior(behavior, limit = 40) {
+  const clip = (v, n) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
+  const target = (anchor) => {
+    if (!anchor) return 'page';
+    const role = clip(anchor.role || anchor.tag || 'element', 30);
+    const name = anchor.name ? ` "${clip(anchor.name, 80)}"` : '';
+    const selector = Array.isArray(anchor.shadowPath) ? anchor.shadowPath.join(' >>> ') : anchor.cssSelector || '';
+    return `${role}${name}${selector ? ` (${clip(selector, 120)})` : ''}`;
+  };
+  const steps = [];
+  let lastUrl = '';
+  for (const b of Array.isArray(behavior) ? behavior : []) {
+    if (steps.length >= limit) break;
+    if (!b || typeof b !== 'object') continue;
+    const type = String(b.type || '');
+    let line = '';
+    if (type === 'navigate') {
+      lastUrl = b.url || lastUrl;
+      line = `navigate to ${clip(b.url, 200)}`;
+    } else if (type === 'click') {
+      line = `${b.button && b.button !== 'left' ? `${b.button}-click` : 'click'} ${target(b.anchor)}`;
+    } else if (type === 'input') {
+      const value = typeof b.value === 'boolean' ? String(b.value) : JSON.stringify(clip(b.value, 60));
+      line = `set ${target(b.anchor)} to ${value}`;
+    } else if (type === 'key') {
+      line = `press ${clip(b.modifiers ? `${b.modifiers}+${b.key}` : b.key, 40)}${b.anchor ? ` on ${target(b.anchor)}` : ''}`;
+    } else {
+      continue; // scroll, mutation_* and other bookkeeping
+    }
+    if (b.url && b.url !== lastUrl && type !== 'navigate') {
+      lastUrl = b.url;
+      line += ` [on ${clip(b.url, 200)}]`;
+    }
+    steps.push(line);
+  }
+  return steps;
+}
+
 export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, imageScaler } = {}) {
   const connectTimeoutMs = timeouts.connectMs ?? CONNECT_TIMEOUT_MS;
   const wsAuthTimeoutMs = timeouts.wsAuthMs ?? WS_AUTH_TIMEOUT_MS;
@@ -3321,10 +3363,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
               if (!latest) throw new Error('No saved demonstration available.');
               payload.demoId = latest.id;
               payload.demoTitle = latest.title || '';
-              payload.demoRecipe = (latest.behavior || []).slice(0, 40).map((b) => {
-                const desc = [b.type, b.label || b.selector || b.url].filter(Boolean).join(' ');
-                return desc || 'action';
-              });
+              payload.demoRecipe = summarizeDemoBehavior(latest.behavior, 40);
             } else {
               const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
               if (!active) throw new Error('No active tab found.');

@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-import { getDefaultSessionStatePath } from '../../src/mcp/session-markers.mjs';
+import { getDefaultSessionStatePath, listSessionStateFiles } from '../../src/mcp/session-markers.mjs';
 
 const STALE_MS = 6 * 60 * 60 * 1000;
 
@@ -44,32 +44,37 @@ export function runStopGuardHook(
     return {};
   }
 
-  let state;
-  try {
-    if (!fs.existsSync(stateFilePath)) return {};
-    state = JSON.parse(fs.readFileSync(stateFilePath, 'utf8'));
-  } catch {
-    return {};
-  }
-
-  if (state.pid !== undefined && !checkPid(state.pid)) {
-    return {};
-  }
-  if (state.updatedAt) {
-    const ageMs = now() - Date.parse(state.updatedAt);
-    if (!Number.isFinite(ageMs) || ageMs > STALE_MS) {
-      return {};
+  // One marker per MCP server process; a marker whose process is gone or that is stale is ignored.
+  const emulatedTabs = new Set();
+  const gifRecordingTabs = new Set();
+  let demoRecordingActive = false;
+  for (const file of listSessionStateFiles(stateFilePath)) {
+    let state;
+    try {
+      state = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      continue;
     }
+    if (!state || typeof state !== 'object') continue;
+    if (state.pid !== undefined && !checkPid(state.pid)) continue;
+    if (state.updatedAt) {
+      const ageMs = now() - Date.parse(state.updatedAt);
+      if (!Number.isFinite(ageMs) || ageMs > STALE_MS) continue;
+    }
+    for (const tabId of Array.isArray(state.emulatedTabs) ? state.emulatedTabs : []) emulatedTabs.add(tabId);
+    for (const tabId of Array.isArray(state.gifRecordingTabs) ? state.gifRecordingTabs : []) gifRecordingTabs.add(tabId);
+    if (state.demoRecordingActive === true) demoRecordingActive = true;
   }
 
+  const byNumber = (a, b) => a - b;
   const pending = [];
-  if (Array.isArray(state.emulatedTabs) && state.emulatedTabs.length > 0) {
-    pending.push(`device emulation active on tab(s) ${state.emulatedTabs.join(', ')} (call emulate with reset: true)`);
+  if (emulatedTabs.size > 0) {
+    pending.push(`device emulation active on tab(s) ${[...emulatedTabs].sort(byNumber).join(', ')} (call emulate with reset: true)`);
   }
-  if (Array.isArray(state.gifRecordingTabs) && state.gifRecordingTabs.length > 0) {
-    pending.push(`GIF recording active on tab(s) ${state.gifRecordingTabs.join(', ')} (call gif_creator stop_recording)`);
+  if (gifRecordingTabs.size > 0) {
+    pending.push(`GIF recording active on tab(s) ${[...gifRecordingTabs].sort(byNumber).join(', ')} (call gif_creator stop_recording)`);
   }
-  if (state.demoRecordingActive === true) {
+  if (demoRecordingActive) {
     pending.push('demo recording is still active (call demo_recorder stop)');
   }
 

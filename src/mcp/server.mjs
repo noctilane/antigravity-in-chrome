@@ -161,7 +161,7 @@ export class McpServer {
         void this.bridgeClient.ensureHub().catch(() => {});
         const capabilities = {
           tools: { listChanged: false },
-          prompts: { listChanged: false },
+          prompts: { listChanged: true },
           resources: { subscribe: false, listChanged: false },
         };
         if (this._uiCapabilities.supportsMcpApps) {
@@ -211,6 +211,7 @@ export class McpServer {
             onRawResult: this._uiCapabilities.supportsMcpApps ? (raw) => { rawResult = raw; } : undefined,
             signal,
           });
+          this._notifyPromptsAvailable();
           if (this._uiCapabilities.supportsMcpApps && rawResult !== undefined) {
             const structuredContent = buildUiStructuredContent(toolName, params?.arguments || {}, rawResult);
             if (structuredContent !== undefined) {
@@ -371,6 +372,7 @@ export class McpServer {
         { timeoutMs: 2500, waitForExtensionMs: 250, autoLaunch: false, signal },
       );
       const shortcuts = Array.isArray(res?.shortcuts) ? res.shortcuts : [];
+      this._promptsListUnavailable = false;
       return {
         prompts: shortcuts
           .filter((s) => s && typeof s.name === 'string' && s.name.trim())
@@ -395,8 +397,17 @@ export class McpServer {
       };
     } catch (err) {
       if (signal?.aborted) throw err;
+      // The browser was not reachable: remember that this (empty) list is not the real one, so
+      // the client is told to ask again once a tool call shows the extension is connected.
+      this._promptsListUnavailable = true;
       return { prompts: [] };
     }
+  }
+
+  _notifyPromptsAvailable() {
+    if (!this._promptsListUnavailable) return;
+    this._promptsListUnavailable = false;
+    this._send({ jsonrpc: '2.0', method: 'notifications/prompts/list_changed' });
   }
 
   async _getPrompt(params, { signal } = {}) {
@@ -407,13 +418,20 @@ export class McpServer {
       throw err;
     }
     const shortcutName = rawName.slice('shortcut:'.length).trim();
+    // Reading a prompt is not an agent action: shortcuts_list is read-only in the extension, so
+    // it needs no side-panel approval (Ask mode) and is not recorded as browser interaction.
     let res;
     try {
-      res = await this.bridgeClient.callExtension(
-        'shortcuts_execute',
-        { name: shortcutName },
+      const listed = await this.bridgeClient.callExtension(
+        'shortcuts_list',
+        {},
         { timeoutMs: 5000, waitForExtensionMs: 500, autoLaunch: false, signal },
       );
+      const shortcuts = Array.isArray(listed?.shortcuts) ? listed.shortcuts : [];
+      const needle = shortcutName.toLowerCase();
+      const nameOf = (s) => String(s?.name ?? '').trim().toLowerCase();
+      res = shortcuts.find((s) => nameOf(s) === needle) || shortcuts.find((s) => nameOf(s).includes(needle));
+      if (!res) throw new Error(`Shortcut "${shortcutName}" not found`);
     } catch (err) {
       if (signal?.aborted) throw err;
       const rpcErr = new Error(err?.message || `Prompt "${rawName}" not found`);

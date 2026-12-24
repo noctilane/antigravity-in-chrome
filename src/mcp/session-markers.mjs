@@ -10,9 +10,46 @@ export function getDefaultSessionStatePath({ env = process.env, homeDir = os.hom
   return path.join(homeDir, '.antigravity-in-chrome', 'active-browser-state.json');
 }
 
+/**
+ * Every MCP server process keeps its own marker next to the base path
+ * (`active-browser-state.<pid>.json`), so two agent windows never overwrite or delete each
+ * other's state.
+ */
+export function sessionStatePathForPid(basePath, pid) {
+  const ext = path.extname(basePath) || '.json';
+  const stem = ext && basePath.endsWith(ext) ? basePath.slice(0, -ext.length) : basePath;
+  return `${stem}.${pid}${ext}`;
+}
+
+/** Marker files of all server processes that share `basePath` (plus a legacy single file). */
+export function listSessionStateFiles(basePath) {
+  const dir = path.dirname(basePath);
+  const ext = path.extname(basePath) || '.json';
+  const stem = path.basename(basePath, ext);
+  const files = [];
+  let names = [];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return files;
+  }
+  for (const name of names) {
+    if (name === `${stem}${ext}`) {
+      files.push(path.join(dir, name));
+    } else if (name.startsWith(`${stem}.`) && name.endsWith(ext) && /^\d+$/.test(name.slice(stem.length + 1, -ext.length))) {
+      files.push(path.join(dir, name));
+    }
+  }
+  return files.sort();
+}
+
+const DEMO_NOT_RECORDING_RE = /no active demo recording/i;
+const TAB_GONE_RE = /tab \d+ does not exist|no tab with id/i;
+
 export class SessionStateTracker {
   constructor({ stateFilePath, persist = false, pid = process.pid, now = () => Date.now() } = {}) {
-    this.stateFilePath = stateFilePath || getDefaultSessionStatePath();
+    this.baseStateFilePath = stateFilePath || getDefaultSessionStatePath();
+    this.stateFilePath = sessionStatePathForPid(this.baseStateFilePath, pid);
     this.persist = Boolean(persist || stateFilePath);
     this.pid = pid;
     this._now = now;
@@ -21,8 +58,56 @@ export class SessionStateTracker {
     this._demoRecordingActive = false;
   }
 
-  recordToolResult(toolName, args = {}) {
+  _dropTab(tabId) {
+    if (!Number.isFinite(tabId)) return false;
+    const a = this._emulatedTabs.delete(tabId);
+    const b = this._gifRecordingTabs.delete(tabId);
+    return a || b;
+  }
+
+  /**
+   * A failed call still tells us about the browser: a demo the user already stopped, or a tab
+   * that is gone, must not keep the Stop guard asking for cleanup that can no longer happen.
+   */
+  recordToolFailure(toolName, args = {}, error) {
+    const message = String(error?.message || error || '');
     let changed = false;
+    if (toolName === 'demo_recorder' && DEMO_NOT_RECORDING_RE.test(message) && this._demoRecordingActive) {
+      this._demoRecordingActive = false;
+      changed = true;
+    }
+    if (TAB_GONE_RE.test(message)) {
+      changed = this._dropTab(Number(args?.tabId)) || changed;
+    }
+    if (changed) this._flush();
+  }
+
+  recordToolResult(toolName, args = {}, rawResult) {
+    let changed = false;
+
+    // What the extension reports wins over what the arguments imply (recordings can be started
+    // and stopped from the side panel too).
+    // Only ever downward: a recording the user started from the side panel is not this agent's
+    // to clean up, so `recording: true` from a status call does not create a marker.
+    if (toolName === 'demo_recorder' && rawResult?.recording === false) {
+      if (this._demoRecordingActive) {
+        this._demoRecordingActive = false;
+        this._flush();
+      }
+      return;
+    }
+    if (toolName === 'tabs_close') {
+      if (this._dropTab(Number(args.tabId))) this._flush();
+      return;
+    }
+    if (toolName === 'tabs_context' && Array.isArray(rawResult?.tabs)) {
+      const live = new Set(rawResult.tabs.map((t) => Number(t?.tabId)));
+      for (const tabId of [...this._emulatedTabs, ...this._gifRecordingTabs]) {
+        if (!live.has(tabId)) changed = this._dropTab(tabId) || changed;
+      }
+      if (changed) this._flush();
+      return;
+    }
 
     if (toolName === 'emulate') {
       const tabId = Number(args.tabId);

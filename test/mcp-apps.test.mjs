@@ -52,7 +52,8 @@ function createMockBridge() {
     async ensureHub() {},
     async close() {},
     async listBrowsers() {
-      return [{ id: 'chrome-1', name: 'Google Chrome', active: true }];
+      // Same shape as BridgeHub.listBrowsers()
+      return [{ browserId: 'chrome-1', browserName: 'Google Chrome', active: true, connectedAt: 1 }];
     },
     async callExtension(method, params, opts) {
       this.calls.push({ method, params, opts });
@@ -87,14 +88,13 @@ function createMockBridge() {
             id: 'demo-1',
             title: 'Checkout Flow',
             behavior: [
-              { type: 'click', label: 'Add to cart', selector: '#add-btn', timestamp: 1000 },
+              // Same shape as the extension's recorder: the target lives in `anchor`
+              { type: 'mutation_attr', ts: 900, url: 'https://shop.test/cart' },
+              { type: 'click', ts: 1000, url: 'https://shop.test/cart', anchor: { role: 'button', name: 'Add to cart', cssSelector: '#add-btn' } },
             ],
             frames: [
-              {
-                timestamp: 1000,
-                reason: 'click',
-                dataUrl: 'data:image/png;base64,' + 'A'.repeat(200_000),
-              },
+              // Same shape as the extension stores demo keyframes
+              { ts: 1000, tabId: 7, mimeType: 'image/png', base64Data: 'A'.repeat(200_000) },
             ],
             narration: [],
             cursor: [],
@@ -253,12 +253,21 @@ test('Antigravity App host gets full MCP Apps (ui:// views, CSP, compact structu
     });
     assert.equal(loaded.result.isError, false);
     assert.match(loaded.result.structuredContent.dataUrl, /^data:image\/png;base64,/);
+    assert.equal(loaded.result.structuredContent.timestamp, 1000);
+    // The timeline names the element that was acted on and leaves DOM-mutation noise out
+    assert.deepEqual(demo.result.structuredContent.events, ['#1 click — button "Add to cart" (#add-btn)']);
 
     // 4. chrome-panel.html uses focus_window (matching tools.mjs schema) and strips newlines in New Chat prompt
     const panelHtml = (await rpc('resources/read', { uri: UI_RESOURCE_URIS.chromePanel })).result.contents[0].text;
     assert.ok(panelHtml.includes('focus_window: true'), 'chrome-panel.html must pass focus_window to set_tab_focus');
     assert.ok(!panelHtml.includes('focusWindow'), 'chrome-panel.html must not use camelCase focusWindow');
     assert.ok(panelHtml.includes('cleanInline(tab.title'), 'chrome-panel.html must sanitize newlines in tab title');
+    // The browser switcher reads the fields the bridge actually returns
+    assert.ok(panelHtml.includes('b.browserId') && panelHtml.includes('b.browserName'));
+    assert.deepEqual(
+      dash.result.structuredContent.browsers.map((b) => [b.browserId, b.browserName, b.active]),
+      [['chrome-1', 'Google Chrome', true]],
+    );
   } finally {
     await close();
   }

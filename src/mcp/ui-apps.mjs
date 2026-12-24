@@ -295,11 +295,20 @@ export function buildUiStructuredContent(toolName, args = {}, rawResult) {
       ? trace.frames.length
       : Number(trace.frameCount) || 0;
     const behavior = Array.isArray(trace.behavior) ? trace.behavior : [];
-    const events = behavior.slice(0, 200).map((b, idx) => {
-      const kind = b.type || b.event || 'event';
-      const target = b.selector || b.label || b.url || '';
-      return `#${idx + 1} ${kind}${target ? ` — ${String(target).slice(0, 140)}` : ''}`;
-    });
+    // The recorder stores what was acted on in `anchor`; DOM-mutation noise is left out.
+    const events = behavior
+      .filter((b) => b && !String(b.type || '').startsWith('mutation'))
+      .slice(0, 200)
+      .map((b, idx) => {
+        const kind = b.type || b.event || 'event';
+        const anchor = b.anchor || null;
+        const target = anchor
+          ? [anchor.role || anchor.tag, anchor.name ? `"${anchor.name}"` : '', anchor.cssSelector ? `(${anchor.cssSelector})` : '']
+              .filter(Boolean)
+              .join(' ')
+          : b.url || '';
+        return `#${idx + 1} ${kind}${target ? ` — ${String(target).slice(0, 140)}` : ''}`;
+      });
     return capStructuredContent({
       view: 'audit-replay',
       source: 'demo',
@@ -392,13 +401,19 @@ export async function executeUiOnlyTool(name, args = {}, { bridgeClient, signal 
       );
       const frames = Array.isArray(res?.trace?.frames) ? res.trace.frames : [];
       const frame = frames[frameIndex];
+      // Demo frames are stored as { ts, tabId, mimeType, base64Data }.
+      const frameDataUrl =
+        frame?.dataUrl ||
+        (typeof frame?.base64Data === 'string' && frame.base64Data
+          ? `data:${/^image\/[a-z0-9.+-]+$/i.test(frame.mimeType || '') ? frame.mimeType : 'image/jpeg'};base64,${frame.base64Data}`
+          : null);
       const structuredContent = frame
         ? {
             source: 'demo',
             frameIndex,
             totalFrames: frames.length,
-            dataUrl: frame.dataUrl || null,
-            timestamp: frame.timestamp ?? null,
+            dataUrl: frameDataUrl,
+            timestamp: frame.ts ?? frame.timestamp ?? null,
             caption: frame.reason || frame.label || `Demo frame ${frameIndex + 1} / ${frames.length}`,
           }
         : {

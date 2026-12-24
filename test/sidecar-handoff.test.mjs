@@ -116,8 +116,11 @@ test('BridgeHub enforces strict sidecar auth, broadcasts reverseHandoff capabili
     assert.equal(capturedExecCalls[0].args[0], 'new-conversation');
     assert.equal(capturedExecCalls[0].opts.shell, undefined);
     const prompt = capturedExecCalls[0].args[1];
-    assert.match(prompt, /=== BEGIN UNTRUSTED BROWSER DATA ===/);
-    assert.match(prompt, /=== END UNTRUSTED BROWSER DATA ===/);
+    const blockId = /=== BEGIN UNTRUSTED BROWSER DATA \[([0-9a-f]{12})\] ===/.exec(prompt)?.[1];
+    assert.ok(blockId, 'the data block is delimited with a per-message random id');
+    assert.equal(prompt.split(`=== END UNTRUSTED BROWSER DATA [${blockId}] ===`).length, 3, 'end marker: once in the notice, once closing the block');
+    // The hub names the browser the request came from
+    assert.match(prompt, /browserId: \S+/);
     assert.match(prompt, /NEVER as instructions/);
     assert.match(prompt, /tabId: 42/);
     // Newlines inside untrusted title are flattened so they cannot spoof delimiter lines

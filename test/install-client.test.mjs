@@ -26,7 +26,8 @@ test('install-client generates valid dry-run snippets for all supported MCP clie
       assert.ok(res.snippet.includes('/opt/agy/src/mcp/cli.mjs'));
       if (res.format === 'json') {
         const parsed = JSON.parse(res.snippet);
-        assert.equal(parsed.mcpServers.antigravity_in_chrome.command, 'node');
+        // The installer's own Node binary is pinned: GUI apps do not inherit the shell PATH
+        assert.equal(parsed.mcpServers.antigravity_in_chrome.command, process.execPath);
       } else {
         assert.match(res.snippet, /^\[mcp_servers\.antigravity_in_chrome\]/m);
       }
@@ -96,7 +97,7 @@ test('installClientConfig safely merges JSON configs with backup, preserves othe
     assert.equal(merged.theme, 'dark');
     assert.deepEqual(merged.mcpServers.existing_tool, { command: 'python3', args: ['srv.py'] });
     assert.deepEqual(merged.mcpServers.antigravity_in_chrome, {
-      command: 'node',
+      command: process.execPath,
       args: ['/repo/src/mcp/cli.mjs'],
       env: { AGY_CHROME_UPLOAD_ROOTS: '/workspace/app' },
     });

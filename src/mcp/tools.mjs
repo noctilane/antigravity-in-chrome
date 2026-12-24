@@ -961,15 +961,25 @@ export async function executeMcpTool(
   args = {},
   { getClientRoots, imageCache, planState, sessionState, onRawResult, signal } = {},
 ) {
-  const result = await executeMcpToolCore(bridgeClient, name, args, {
-    getClientRoots,
-    imageCache,
-    planState,
-    sessionState,
-    onRawResult,
-    signal,
-  });
-  sessionState?.recordToolResult(name, args);
+  let rawResult;
+  let result;
+  try {
+    result = await executeMcpToolCore(bridgeClient, name, args, {
+      getClientRoots,
+      imageCache,
+      planState,
+      sessionState,
+      onRawResult: (raw) => {
+        rawResult = raw;
+        onRawResult?.(raw);
+      },
+      signal,
+    });
+  } catch (err) {
+    sessionState?.recordToolFailure(name, args, err);
+    throw err;
+  }
+  sessionState?.recordToolResult(name, args, rawResult);
   return result;
 }
 

@@ -55,12 +55,7 @@ test('McpServer advertises prompts and resources and exposes Saved Shortcuts via
           ],
         };
       }
-      if (method === 'shortcuts_execute') {
-        if (params.name === 'audit-console') {
-          return { found: true, name: 'audit-console', prompt: 'Check console errors and summarize failing requests.' };
-        }
-        throw new Error(`Shortcut "${params.name}" not found`);
-      }
+      // prompts/get must not use shortcuts_execute: that is an approval-gated agent action
       throw new Error(`Unexpected method ${method}`);
     },
   };
@@ -68,7 +63,7 @@ test('McpServer advertises prompts and resources and exposes Saved Shortcuts via
   const { rpc, close } = createHarness(bridgeClient);
   try {
     const init = await rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {} });
-    assert.deepEqual(init.result.capabilities.prompts, { listChanged: false });
+    assert.deepEqual(init.result.capabilities.prompts, { listChanged: true });
     assert.deepEqual(init.result.capabilities.resources, { subscribe: false, listChanged: false });
 
     const listed = await rpc('prompts/list');
@@ -85,6 +80,12 @@ test('McpServer advertises prompts and resources and exposes Saved Shortcuts via
     assert.equal(got.result.messages[0].role, 'user');
     assert.match(got.result.messages[0].content.text, /Check console errors/);
     assert.match(got.result.messages[0].content.text, /Focus on 500 responses/);
+
+    assert.deepEqual(
+      calls.map((c) => c.method),
+      ['shortcuts_list', 'shortcuts_list'],
+      'prompts are resolved through the read-only list call only',
+    );
 
     const missing = await rpc('prompts/get', { name: 'shortcut:does-not-exist' });
     assert.equal(missing.error.code, -32602);

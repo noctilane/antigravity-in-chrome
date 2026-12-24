@@ -65,9 +65,12 @@ function escapeTomlString(str) {
   return String(str).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
-function buildServerEntry({ cliPath = DEFAULT_CLI_PATH, uploadRoots = '' } = {}) {
+// The Node binary running this installer is pinned (as install:host and install:sidecar do):
+// apps started from the Dock or Start menu do not inherit the shell PATH, so a bare `node`
+// fails there when Node comes from nvm, fnm, asdf or Homebrew.
+function buildServerEntry({ cliPath = DEFAULT_CLI_PATH, uploadRoots = '', nodePath = process.execPath } = {}) {
   const entry = {
-    command: 'node',
+    command: nodePath || 'node',
     args: [cliPath],
   };
   const trimmedRoots = String(uploadRoots || '').trim();
@@ -125,28 +128,95 @@ function formatTomlSection(serverName, entry) {
   return lines.join('\n');
 }
 
+const TOML_KEY_PART = String.raw`(?:[A-Za-z0-9_-]+|"[^"\n]*"|'[^'\n]*')`;
+// `[table]` or `[[array.of.tables]]`, optionally followed by a comment.
+const TOML_HEADER_RE = new RegExp(
+  String.raw`^\s*(\[\[|\[)\s*(${TOML_KEY_PART}(?:\s*\.\s*${TOML_KEY_PART})*)\s*(\]\]|\])\s*(?:#.*)?$`,
+);
+const TOML_KEY_PART_RE = new RegExp(TOML_KEY_PART, 'g');
+
+/** Key path of a table header line (`[a."b".c] # note` -> ['a','b','c']), or null for any other line. */
+function parseTomlHeader(line) {
+  const m = TOML_HEADER_RE.exec(line);
+  if (!m || (m[1] === '[[') !== (m[3] === ']]')) return null;
+  return m[2].match(TOML_KEY_PART_RE).map((part) => (/^["']/.test(part) ? part.slice(1, -1) : part));
+}
+
+/**
+ * Tracks whether the next line starts inside a multi-line string or array, where a line that
+ * looks like `[x]` is a value and not a table header.
+ */
+function scanTomlLine(line, state) {
+  let i = 0;
+  while (i < line.length) {
+    if (state.multi) {
+      const end = line.indexOf(state.multi, i);
+      if (end === -1) return;
+      i = end + 3;
+      state.multi = null;
+      continue;
+    }
+    const ch = line[i];
+    if (ch === '#') return;
+    if (line.startsWith('"""', i) || line.startsWith("'''", i)) {
+      state.multi = line.slice(i, i + 3);
+      i += 3;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      i += 1;
+      while (i < line.length && line[i] !== ch) {
+        if (ch === '"' && line[i] === '\\') i += 1;
+        i += 1;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === '[') state.depth += 1;
+    else if (ch === ']') state.depth = Math.max(0, state.depth - 1);
+    i += 1;
+  }
+}
+
 export function mergeTomlMcpConfig(existingContent, serverName, entry, { remove = false } = {}) {
   const cleanName = normalizeServerName(serverName);
   const raw = String(existingContent || '');
   const lines = raw ? raw.replace(/\r\n/g, '\n').split('\n') : [];
 
-  const targetHeaders = new Set([
-    `[mcp_servers.${cleanName}]`,
-    `[mcp_servers."${cleanName}"]`,
-    `[mcp_servers.${cleanName}.env]`,
-    `[mcp_servers."${cleanName}".env]`,
-  ]);
+  const isOwnTable = (keyPath) =>
+    keyPath[0] === 'mcp_servers' &&
+    keyPath[1] === cleanName &&
+    (keyPath.length === 2 || (keyPath.length === 3 && keyPath[2] === 'env'));
+  const namePattern = `(?:${cleanName}|"${cleanName}"|'${cleanName}')`;
+  const inlineInServers = new RegExp(String.raw`^\s*${namePattern}\s*(?:=|\.)`);
+  const inlineAtRoot = new RegExp(String.raw`^\s*mcp_servers\s*(?:=|\.\s*${namePattern}\s*(?:=|\.))`);
 
   const kept = [];
   let skipping = false;
+  let section = []; // key path of the table the current line belongs to ([] = top of file)
+  const state = { multi: null, depth: 0 };
   for (const line of lines) {
-    const trimmed = line.trim();
-    if (/^\[[^\]]+\]$/.test(trimmed)) {
-      if (targetHeaders.has(trimmed)) {
-        skipping = true;
-        continue;
+    const insideValue = Boolean(state.multi) || state.depth > 0;
+    const header = insideValue ? null : parseTomlHeader(line);
+    if (header) {
+      section = header;
+      skipping = isOwnTable(header);
+      if (skipping) continue;
+    } else {
+      if (!insideValue && !skipping) {
+        const inline =
+          (section.length === 0 && inlineAtRoot.test(line)) ||
+          (section.length === 1 && section[0] === 'mcp_servers' && inlineInServers.test(line));
+        if (inline) {
+          // A table header for the same server would be a duplicate definition, and an inline
+          // table cannot be extended: writing would leave a file the client rejects.
+          throw new Error(
+            `Existing TOML config defines mcp_servers or mcp_servers.${cleanName} inline ("${line.trim().slice(0, 60)}"). ` +
+              `Replace it with a [mcp_servers.${cleanName}] table (or remove it) and run this again.`,
+          );
+        }
       }
-      skipping = false;
+      scanTomlLine(line, state);
     }
     if (!skipping) {
       kept.push(line);
@@ -174,6 +244,7 @@ export function buildClientSnippet(
     homeDir = os.homedir(),
     platform = process.platform,
     env = process.env,
+    nodePath = process.execPath,
   } = {},
 ) {
   if (!SUPPORTED_CLIENTS.includes(client)) {
@@ -182,7 +253,7 @@ export function buildClientSnippet(
     );
   }
   const cleanName = normalizeServerName(serverName);
-  const entry = buildServerEntry({ cliPath, uploadRoots });
+  const entry = buildServerEntry({ cliPath, uploadRoots, nodePath });
   const configPath = getDefaultClientConfigPath(client, { homeDir, platform, env });
   const format = client === 'codex' ? 'toml' : 'json';
 
@@ -201,7 +272,7 @@ export function buildClientSnippet(
   }
   if (client === 'claude-code') {
     const envFlag = uploadRoots ? ` -e AGY_CHROME_UPLOAD_ROOTS="${uploadRoots}"` : '';
-    cliCommand = `claude mcp add --transport stdio${envFlag} ${cleanName} -- node "${cliPath}"`;
+    cliCommand = `claude mcp add --transport stdio${envFlag} ${cleanName} -- "${entry.command}" "${cliPath}"`;
     notes.push(`Quick CLI command: ${cliCommand}`);
   }
   if (client === 'claude-desktop' || client === 'codex' || client === 'windsurf' || client === 'generic') {
@@ -237,6 +308,7 @@ export function installClientConfig(
     homeDir = os.homedir(),
     platform = process.platform,
     env = process.env,
+    nodePath = process.execPath,
   } = {},
 ) {
   const info = buildClientSnippet(client, {
@@ -246,6 +318,7 @@ export function installClientConfig(
     homeDir,
     platform,
     env,
+    nodePath,
   });
   const targetPath = customConfigPath || info.configPath;
 

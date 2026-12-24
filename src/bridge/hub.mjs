@@ -243,6 +243,12 @@ export class BridgeHub extends EventEmitter {
           entry.conn.ping('hb');
         }
       }
+      // Also probes sidecars, so one that died without closing is noticed by the failed write.
+      for (const conn of this._sidecarConns) {
+        if (conn.readyState === 1) {
+          conn.ping('hb');
+        }
+      }
     }, this.heartbeatIntervalMs);
     if (this.unrefTimers) this._heartbeatTimer.unref();
 
@@ -480,6 +486,9 @@ export class BridgeHub extends EventEmitter {
   _attachSidecarConnection(conn) {
     const hadSidecar = this._sidecarConns.size > 0;
     this._sidecarConns.add(conn);
+    conn.on('error', () => {
+      // The socket is destroyed by the connection itself; 'close' below does the bookkeeping.
+    });
     conn.send({ type: 'sidecar_ack', serverPid: process.pid });
     if (!hadSidecar) {
       this._broadcastBridgeCapabilities();
@@ -537,7 +546,7 @@ export class BridgeHub extends EventEmitter {
   }
 
   _forwardReverseHandoff(sourceConn, originalId, payload) {
-    const sidecarConn = [...this._sidecarConns].find((c) => c.readyState === 1);
+    const sidecarConn = [...this._sidecarConns].find((c) => c.readyState === 1 && !c.socket?.destroyed);
     if (!sidecarConn) {
       sourceConn.send({
         type: 'reverse_handoff_ack',
@@ -547,7 +556,18 @@ export class BridgeHub extends EventEmitter {
       });
       return;
     }
-    const safePayload = payload && typeof payload === 'object' ? payload : {};
+    const safePayload = payload && typeof payload === 'object' ? { ...payload } : {};
+    // Tool calls go to the hub's active browser, which need not be the one the user clicked in:
+    // name the sender so the new conversation can switch to it.
+    delete safePayload.browserId;
+    delete safePayload.browserName;
+    delete safePayload.browserCount;
+    const sourceEntry = [...this._extensionConns.values()].find((entry) => entry.conn === sourceConn);
+    if (sourceEntry) {
+      safePayload.browserId = sourceEntry.browserId;
+      safePayload.browserName = sourceEntry.meta?.browserName || 'Chrome';
+      safePayload.browserCount = this._extensionConns.size;
+    }
     const payloadBytes = Buffer.byteLength(JSON.stringify(safePayload), 'utf8');
     if (payloadBytes > 128 * 1024) {
       sourceConn.send({
@@ -572,11 +592,24 @@ export class BridgeHub extends EventEmitter {
     }, 15_000);
     if (this.unrefTimers) timer.unref();
     this._pendingHandoffs.set(hubId, { sourceConn, sidecarConn, originalId, timer });
-    sidecarConn.send({
-      type: 'reverse_handoff',
-      id: hubId,
-      payload: safePayload,
-    });
+    try {
+      sidecarConn.send({
+        type: 'reverse_handoff',
+        id: hubId,
+        payload: safePayload,
+      });
+    } catch {
+      this._pendingHandoffs.delete(hubId);
+      clearTimeout(timer);
+      if (sourceConn.readyState === 1) {
+        sourceConn.send({
+          type: 'reverse_handoff_ack',
+          id: originalId,
+          ok: false,
+          error: 'Antigravity handoff sidecar is not connected.',
+        });
+      }
+    }
   }
 
   /**

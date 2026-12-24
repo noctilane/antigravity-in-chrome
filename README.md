@@ -108,7 +108,7 @@ Parameters are listed in [tools-reference.md](./skills/antigravity-in-chrome/ref
 | `AGY_CHROME_BINARY` | Browser binary to launch. |
 | `AGY_CHROME_PORT` | WebSocket fallback port (default `47321`). |
 | `AGY_CHROME_STATE_DIR` | Where bridge state and the pairing key are stored (default `~/.antigravity-in-chrome`). |
-| `AGY_CHROME_CONFIRM_DOMAINS` | Comma-separated production domains guarded by the opt-in `chrome-prod-domain-guard` `PreToolUse` hook in `hooks.json` (`force_ask`). |
+| `AGY_CHROME_CONFIRM_DOMAINS` | Comma-separated production domains guarded by the opt-in `chrome-prod-domain-guard` `PreToolUse` hook in `hooks.json` (`force_ask`). It asks when a call names such a URL, or when the targeted tab is currently on such a site (looked up from the running bridge; if the bridge cannot answer, only URLs in the arguments are checked). |
 
 ## Security
 
