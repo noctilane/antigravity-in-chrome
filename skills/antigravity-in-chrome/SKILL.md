@@ -21,7 +21,7 @@ description: >-
    - If multiple browsers are connected simultaneously, call `switch_browser({ list_only: true })` and `switch_browser({ browserId })` to select which browser drives automation.
    - Background tabs run with CDP focus emulation without stealing the user's active tab or window focus; call `set_tab_focus({ tabId, focus_window })` only when the user needs to look at the tab.
 2. **Read structure efficiently (Shadow DOM, iframes, hidden file inputs, & condition waits)**:
-   - Use `find` first when locating a specific button, tab, input (including hidden `<input type="file">`), or link. Open Shadow DOM roots and iframes (`f<frameId>_ref_<n>`) are pierced automatically.
+   - Use `find` first when locating a specific button, tab, input (including hidden `<input type="file">`), or link. Open Shadow DOM roots and iframes (`f<frameId>_ref_<n>`) are pierced automatically; when an iframe match has `rectFrameLocal: true` (no `center`), act on its `ref` instead of coordinates.
    - Use `read_page` with `viewport_only: true` and/or `filter: "interactive"` on large pages.
    - Use `wait_for` (`text`, `text_gone`, `selector`, `url_includes`, `network_idle`) instead of fixed sleeps.
    - Use `get_page_text` with a focused `max_chars` budget when you only need clean article prose.

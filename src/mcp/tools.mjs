@@ -133,7 +133,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'find',
     description:
-      'Find elements on the page matching natural-language text, aria-label, placeholder, role, or CSS selector. Returns up to 20 ranked matches with ref IDs and coordinates.',
+      'Find elements on the page (including open Shadow DOM and iframes) matching natural-language text, aria-label, placeholder, role, or CSS selector. Returns up to 20 ranked matches with ref IDs and viewport coordinates. Iframe matches whose frame offset could not be resolved omit center and set rectFrameLocal: true — act on their ref instead of coordinates.',
     inputSchema: {
       type: 'object',
       required: ['tabId', 'query'],
@@ -183,7 +183,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'computer',
     description:
-      'Perform mouse clicks, drags, hovers, keyboard typing/shortcuts, scrolling, waiting, screenshots, or region zoom on a Chrome tab.',
+      'Perform mouse clicks, drags, hovers, keyboard typing/shortcuts, scrolling, waiting, screenshots, or region zoom on a Chrome tab. action="scroll" returns scrollTarget ("window" | "element" | "iframe"), container, scrollDelta, and atTop/atBottom for the box that actually moved; when scrollTarget is "iframe" (scrollVerified: false), re-scroll using a ref inside that iframe (fN_ref_M).',
     inputSchema: {
       type: 'object',
       required: ['tabId', 'action'],
@@ -744,7 +744,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'read_network_detail',
     description:
-      'Inspect masked request/response headers, POST body (clipped), and response body for a requestId returned by read_network_requests.',
+      'Inspect request/response headers, clipped POST body, and response body for a requestId returned by read_network_requests. Credential headers, body fields, URL parameters, and JWTs are replaced with [REDACTED] (best effort). Set includeBody: false for headers/metadata only.',
     inputSchema: {
       type: 'object',
       required: ['tabId', 'requestId'],
