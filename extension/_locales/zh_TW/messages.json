@@ -163,5 +163,29 @@
         "example": "avatar.png"
       }
     }
+  },
+  "demoRecorderHeading": {
+    "message": "示範錄製器"
+  },
+  "demoRecorderHint": {
+    "message": "在已附加的分頁中錄製點擊、輸入與備註（Alt+點擊僅記錄示範而不觸發）。"
+  },
+  "btnStartDemo": {
+    "message": "錄製示範"
+  },
+  "btnStopDemo": {
+    "message": "停止錄製"
+  },
+  "btnMicOn": {
+    "message": "麥克風：開"
+  },
+  "btnMicOff": {
+    "message": "麥克風：關"
+  },
+  "demoNotePlaceholder": {
+    "message": "新增旁白或步驟備註..."
+  },
+  "btnAddNote": {
+    "message": "新增備註"
   }
 }

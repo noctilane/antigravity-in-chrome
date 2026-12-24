@@ -163,5 +163,29 @@
         "example": "avatar.png"
       }
     }
+  },
+  "demoRecorderHeading": {
+    "message": "Demo-Rekorder"
+  },
+  "demoRecorderHint": {
+    "message": "Zeichnet Klicks, Eingaben und Notizen in verbundenen Tabs auf (Alt+Klick demonstriert ohne Ausführen)."
+  },
+  "btnStartDemo": {
+    "message": "Demo aufnehmen"
+  },
+  "btnStopDemo": {
+    "message": "Aufnahme stoppen"
+  },
+  "btnMicOn": {
+    "message": "Mikro: Ein"
+  },
+  "btnMicOff": {
+    "message": "Mikro: Aus"
+  },
+  "demoNotePlaceholder": {
+    "message": "Kommentar oder Schrittnotiz hinzufügen..."
+  },
+  "btnAddNote": {
+    "message": "Notiz hinzufügen"
   }
 }

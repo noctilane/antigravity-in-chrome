@@ -1,3 +1,5 @@
+import { pickTargetPoint, planCursorPath, planKeyDelays, planMomentumScroll } from './humanize.js';
+
 const SPECIAL_KEYS = {
   // `text` makes Chrome generate keypress/default actions (Enter submits forms, Space toggles).
   Enter: { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' },
@@ -41,6 +43,49 @@ const KEY_ALIASES = {
   pagedown: 'PageDown',
 };
 
+// US QWERTY mapping for printable ASCII (0x20..0x7E) so typeText and describeKey
+// emit realistic code, windowsVirtualKeyCode, and Shift modifier values.
+const US_ASCII_KEY_MAP = (() => {
+  const map = { ' ': { code: 'Space', keyCode: 32, shift: false } };
+  for (let i = 0; i < 10; i++) {
+    map[String(i)] = { code: `Digit${i}`, keyCode: 48 + i, shift: false };
+  }
+  for (let i = 0; i < 26; i++) {
+    const lower = String.fromCharCode(97 + i);
+    const upper = String.fromCharCode(65 + i);
+    map[lower] = { code: `Key${upper}`, keyCode: 65 + i, shift: false };
+    map[upper] = { code: `Key${upper}`, keyCode: 65 + i, shift: true };
+  }
+  const pairs = [
+    ['`', '~', 'Backquote', 192],
+    ['1', '!', 'Digit1', 49],
+    ['2', '@', 'Digit2', 50],
+    ['3', '#', 'Digit3', 51],
+    ['4', '$', 'Digit4', 52],
+    ['5', '%', 'Digit5', 53],
+    ['6', '^', 'Digit6', 54],
+    ['7', '&', 'Digit7', 55],
+    ['8', '*', 'Digit8', 56],
+    ['9', '(', 'Digit9', 57],
+    ['0', ')', 'Digit0', 48],
+    ['-', '_', 'Minus', 189],
+    ['=', '+', 'Equal', 187],
+    ['[', '{', 'BracketLeft', 219],
+    [']', '}', 'BracketRight', 221],
+    ['\\', '|', 'Backslash', 220],
+    [';', ':', 'Semicolon', 186],
+    ["'", '"', 'Quote', 222],
+    [',', '<', 'Comma', 188],
+    ['.', '>', 'Period', 190],
+    ['/', '?', 'Slash', 191],
+  ];
+  for (const [unshifted, shifted, code, keyCode] of pairs) {
+    if (!map[unshifted]) map[unshifted] = { code, keyCode, shift: false };
+    map[shifted] = { code, keyCode, shift: true };
+  }
+  return map;
+})();
+
 // macOS ignores Cmd shortcuts sent as raw key events; CDP needs the editing command.
 const MAC_EDIT_COMMANDS = { a: 'selectAll', c: 'copy', v: 'paste', x: 'cut', z: 'undo' };
 
@@ -50,25 +95,28 @@ export function describeKey(combo, extraModifiers = '') {
   // "+" alone or a trailing "+" (e.g. "ctrl++") means the plus key itself
   const tokens = raw === '+' ? ['+'] : raw.endsWith('++') ? [...raw.slice(0, -2).split('+'), '+'] : raw.split('+');
   const keyToken = tokens.pop() || 'Enter';
-  const modifiers = parseModifierMask([...tokens, extraModifiers].filter(Boolean).join('+'));
-  const hasShift = (modifiers & 8) !== 0;
-  const hasCtrlOrMeta = (modifiers & (2 | 4)) !== 0;
+  const baseModifiers = parseModifierMask([...tokens, extraModifiers].filter(Boolean).join('+'));
 
   const special = SPECIAL_KEYS[KEY_ALIASES[keyToken.toLowerCase()] ?? keyToken];
   if (special) {
-    const event = { ...special, modifiers };
+    const hasCtrlOrMeta = (baseModifiers & (2 | 4)) !== 0;
+    const event = { ...special, modifiers: baseModifiers };
     if (hasCtrlOrMeta) delete event.text;
     return event;
   }
 
   if (keyToken.length === 1) {
     const ch = keyToken;
+    const entry = US_ASCII_KEY_MAP[ch];
+    const modifiers = entry?.shift ? baseModifiers | 8 : baseModifiers;
+    const hasShift = (modifiers & 8) !== 0;
+    const hasCtrlOrMeta = (modifiers & (2 | 4)) !== 0;
     const isLetter = /[a-z]/i.test(ch);
     const key = isLetter ? (hasShift ? ch.toUpperCase() : ch.toLowerCase()) : ch;
     const event = {
       key,
-      code: isLetter ? `Key${ch.toUpperCase()}` : /[0-9]/.test(ch) ? `Digit${ch}` : '',
-      windowsVirtualKeyCode: isLetter || /[0-9]/.test(ch) ? ch.toUpperCase().charCodeAt(0) : 0,
+      code: entry?.code ?? (isLetter ? `Key${ch.toUpperCase()}` : /[0-9]/.test(ch) ? `Digit${ch}` : ''),
+      windowsVirtualKeyCode: entry?.keyCode ?? (isLetter || /[0-9]/.test(ch) ? ch.toUpperCase().charCodeAt(0) : 0),
       modifiers,
     };
     if (!hasCtrlOrMeta) event.text = key;
@@ -80,7 +128,7 @@ export function describeKey(combo, extraModifiers = '') {
   }
 
   // Named keys CDP understands directly (F1..F12, Insert, ...)
-  return { key: keyToken, code: keyToken, windowsVirtualKeyCode: 0, modifiers };
+  return { key: keyToken, code: keyToken, windowsVirtualKeyCode: 0, modifiers: baseModifiers };
 }
 
 export function parseModifierMask(modStr = '') {
@@ -106,10 +154,23 @@ export class DialogOpenedError extends Error {
 }
 
 export class CdpInputController {
-  constructor({ chromeApi, idleDetachMs = 25_000, imageScaler, activatePaintDelayMs = 120 } = {}) {
+  constructor({
+    chromeApi,
+    idleDetachMs = 25_000,
+    imageScaler,
+    activatePaintDelayMs = 120,
+    braveMouseDelayMs = 8,
+    isBrave,
+    sleepFn,
+    onDebug,
+  } = {}) {
     this.chrome = chromeApi;
     // A tab that was just brought to the front has no composited frame yet.
     this.activatePaintDelayMs = activatePaintDelayMs;
+    this.braveMouseDelayMs = braveMouseDelayMs;
+    this._isBrave = typeof isBrave === 'boolean' ? isBrave : null;
+    this._sleep = sleepFn ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this._onDebug = typeof onDebug === 'function' ? onDebug : null;
     this.imageScaler =
       imageScaler !== undefined
         ? imageScaler
@@ -122,6 +183,7 @@ export class CdpInputController {
     this._pinnedTabs = new Set(); // kept attached (no idle detach) while CDP monitoring is on
     this._dialogs = new Map(); // tabId -> open JavaScript dialog
     this._dialogWaiters = new Map(); // tabId -> Set<(dialog) => void>
+    this._cursorByTab = new Map(); // tabId -> { x, y } last dispatched pointer coordinate
 
     this.chrome.debugger?.onEvent?.addListener?.((source, method, params) => {
       const tabId = source?.tabId;
@@ -152,6 +214,34 @@ export class CdpInputController {
     });
   }
 
+  async _detectBrave(tabId) {
+    if (this._isBrave !== null) return this._isBrave;
+    const brands = globalThis.navigator?.userAgentData?.brands;
+    if (Array.isArray(brands) && brands.some((b) => /brave/i.test(String(b?.brand || '')))) {
+      this._isBrave = true;
+      return true;
+    }
+    try {
+      const info = await this.sendCdp(tabId, 'Browser.getVersion', {});
+      const ua = String(info?.userAgent || '');
+      const product = String(info?.product || '');
+      this._isBrave = /brave/i.test(ua) || /brave/i.test(product);
+    } catch (err) {
+      if (err instanceof DialogOpenedError) {
+        return false;
+      }
+      this._isBrave = false;
+    }
+    return this._isBrave;
+  }
+
+  async _maybeBraveDelay(tabId) {
+    if (this.braveMouseDelayMs <= 0) return;
+    if (await this._detectBrave(tabId)) {
+      await this._sleep(this.braveMouseDelayMs);
+    }
+  }
+
   async _ensureAttached(tabId) {
     if (!this.chrome.debugger) throw new Error('chrome.debugger API unavailable');
     if (!this._attachedTabs.has(tabId)) {
@@ -169,6 +259,10 @@ export class CdpInputController {
           this._attachedTabs.set(tabId, null);
           // Page domain delivers javascriptDialogOpening/Closed for dialog tracking.
           await this.chrome.debugger.sendCommand({ tabId }, 'Page.enable', {}).catch(() => {});
+          // Keep background tabs believing they have focus so input/focus handlers behave normally.
+          await this.chrome.debugger
+            .sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true })
+            .catch(() => {});
         })().finally(() => this._attaching.delete(tabId));
         this._attaching.set(tabId, inFlight);
       }
@@ -207,6 +301,7 @@ export class CdpInputController {
   async detach(tabId) {
     this._dialogs.delete(tabId);
     this._pinnedTabs.delete(tabId);
+    this._cursorByTab.delete(tabId);
     const timer = this._attachedTabs.get(tabId);
     if (timer) clearTimeout(timer);
     this._attachedTabs.delete(tabId);
@@ -227,10 +322,57 @@ export class CdpInputController {
     return this._dialogs.get(tabId) ?? null;
   }
 
+  _emitInputDebug(tabId, method, params, durationMs, err = null) {
+    if (!this._onDebug) return;
+    if (method === 'Input.dispatchMouseEvent') {
+      const coords =
+        params.x !== undefined && params.y !== undefined ? `(${Math.round(params.x)},${Math.round(params.y)})` : '';
+      const extra =
+        params.type === 'mouseWheel'
+          ? ` dx=${params.deltaX ?? 0} dy=${params.deltaY ?? 0}`
+          : params.button
+            ? ` button=${params.button} count=${params.clickCount ?? 1}`
+            : '';
+      this._onDebug({
+        kind: 'input',
+        tabId,
+        durationMs,
+        message: `${params.type} ${coords}${extra}${err ? ` ERROR: ${err.message}` : ''}`.trim(),
+      });
+    } else if (method === 'Input.dispatchKeyEvent') {
+      this._onDebug({
+        kind: 'input',
+        tabId,
+        durationMs,
+        message: `${params.type} key=${JSON.stringify(params.key ?? '')} code=${params.code ?? ''} mod=${params.modifiers ?? 0}${err ? ` ERROR: ${err.message}` : ''}`,
+      });
+    } else if (method === 'Input.insertText') {
+      this._onDebug({
+        kind: 'input',
+        tabId,
+        durationMs,
+        message: `insertText len=${String(params.text ?? '').length}${err ? ` ERROR: ${err.message}` : ''}`,
+      });
+    }
+  }
+
   async sendCdp(tabId, method, params = {}) {
     await this._ensureAttached(tabId);
+    const started = Date.now();
     if (!method.startsWith('Input.') && method !== 'Runtime.evaluate') {
-      return this.chrome.debugger.sendCommand({ tabId }, method, params);
+      try {
+        const out = await this.chrome.debugger.sendCommand({ tabId }, method, params);
+        this._onDebug?.({ kind: 'cdp', tabId, durationMs: Date.now() - started, message: `${method} ok` });
+        return out;
+      } catch (err) {
+        this._onDebug?.({
+          kind: 'cdp',
+          tabId,
+          durationMs: Date.now() - started,
+          message: `${method} ERROR: ${err?.message || err}`,
+        });
+        throw err;
+      }
     }
     const open = this._dialogs.get(tabId);
     if (open) throw new DialogOpenedError(open);
@@ -245,7 +387,16 @@ export class CdpInputController {
     });
     dialogOpened.catch(() => {});
     try {
-      return await Promise.race([this.chrome.debugger.sendCommand({ tabId }, method, params), dialogOpened]);
+      const out = await Promise.race([this.chrome.debugger.sendCommand({ tabId }, method, params), dialogOpened]);
+      const durationMs = Date.now() - started;
+      this._onDebug?.({ kind: 'cdp', tabId, durationMs, message: `${method} ok` });
+      if (method.startsWith('Input.')) this._emitInputDebug(tabId, method, params, durationMs);
+      return out;
+    } catch (err) {
+      const durationMs = Date.now() - started;
+      this._onDebug?.({ kind: 'cdp', tabId, durationMs, message: `${method} ERROR: ${err?.message || err}` });
+      if (method.startsWith('Input.')) this._emitInputDebug(tabId, method, params, durationMs, err);
+      throw err;
     } finally {
       cleanup();
     }
@@ -306,14 +457,71 @@ export class CdpInputController {
     return { handled: true, accepted: Boolean(accept), dialog };
   }
 
-  async mouseClick(tabId, { x, y, button = 'left', clickCount = 1, modifiers = 0 }) {
+  _originCursor(tabId, fallbackX, fallbackY) {
+    return (
+      this._cursorByTab.get(tabId) || {
+        x: Math.max(0, Math.round(fallbackX - 160)),
+        y: Math.max(0, Math.round(fallbackY - 120)),
+      }
+    );
+  }
+
+  async _dispatchCursorPath(tabId, points, { modifiers = 0, button } = {}) {
+    for (const pt of points) {
+      if (pt.delayMs > 0) await this._sleep(pt.delayMs);
+      await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: pt.x,
+        y: pt.y,
+        ...(button ? { button } : {}),
+        modifiers,
+      });
+      this._cursorByTab.set(tabId, { x: pt.x, y: pt.y });
+    }
+  }
+
+  async mouseClick(tabId, { x, y, button = 'left', clickCount = 1, modifiers = 0, humanize } = {}) {
+    if (humanize?.enabled) {
+      const rng = humanize.rng || Math.random;
+      const speed = humanize.speed || 'fast';
+      const landing = pickTargetPoint({ x, y }, humanize.targetRect || null, rng);
+      const from = this._originCursor(tabId, landing.x, landing.y);
+      const plan = planCursorPath(from, landing, { speed, rng, allowOvershoot: true });
+      await this._dispatchCursorPath(tabId, plan.points, { modifiers });
+      for (let c = 1; c <= clickCount; c++) {
+        await this._maybeBraveDelay(tabId);
+        await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
+          type: 'mousePressed',
+          x: landing.x,
+          y: landing.y,
+          button,
+          clickCount: c,
+          modifiers,
+        });
+        await this._sleep(plan.dwellMs);
+        await this._maybeBraveDelay(tabId);
+        await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
+          type: 'mouseReleased',
+          x: landing.x,
+          y: landing.y,
+          button,
+          clickCount: c,
+          modifiers,
+        });
+        if (c < clickCount) await this._sleep(Math.max(18, Math.round(plan.dwellMs * 0.8)));
+      }
+      return { clicked: true, x: landing.x, y: landing.y, button, clickCount, humanized: true };
+    }
+
     await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
       type: 'mouseMoved',
       x,
       y,
       modifiers,
     });
+    this._cursorByTab.set(tabId, { x, y });
     for (let c = 1; c <= clickCount; c++) {
+      await this._maybeBraveDelay(tabId);
       await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
         type: 'mousePressed',
         x,
@@ -322,6 +530,7 @@ export class CdpInputController {
         clickCount: c,
         modifiers,
       });
+      await this._maybeBraveDelay(tabId);
       await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
         type: 'mouseReleased',
         x,
@@ -334,23 +543,69 @@ export class CdpInputController {
     return { clicked: true, x, y, button, clickCount };
   }
 
-  async mouseHover(tabId, { x, y, modifiers = 0 }) {
+  async mouseHover(tabId, { x, y, modifiers = 0, humanize } = {}) {
+    if (humanize?.enabled) {
+      const rng = humanize.rng || Math.random;
+      const speed = humanize.speed || 'fast';
+      const landing = pickTargetPoint({ x, y }, humanize.targetRect || null, rng);
+      const from = this._originCursor(tabId, landing.x, landing.y);
+      // No overshoot on hover: crossing element edge could fire mouseleave and dismiss menus/tooltips.
+      const plan = planCursorPath(from, landing, { speed, rng, allowOvershoot: false });
+      await this._dispatchCursorPath(tabId, plan.points, { modifiers });
+      await this._maybeBraveDelay(tabId);
+      return { hovered: true, x: landing.x, y: landing.y, humanized: true };
+    }
+
     await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
       type: 'mouseMoved',
       x,
       y,
       modifiers,
     });
+    this._cursorByTab.set(tabId, { x, y });
+    await this._maybeBraveDelay(tabId);
     return { hovered: true, x, y };
   }
 
-  async mouseDrag(tabId, { startX, startY, endX, endY, modifiers = 0 }) {
+  async mouseDrag(tabId, { startX, startY, endX, endY, modifiers = 0, humanize } = {}) {
+    if (humanize?.enabled) {
+      const rng = humanize.rng || Math.random;
+      const speed = humanize.speed || 'fast';
+      const from = this._originCursor(tabId, startX, startY);
+      const approach = planCursorPath(from, { x: startX, y: startY }, { speed, rng, allowOvershoot: false });
+      await this._dispatchCursorPath(tabId, approach.points, { modifiers });
+      await this._maybeBraveDelay(tabId);
+      await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x: startX,
+        y: startY,
+        button: 'left',
+        clickCount: 1,
+        modifiers,
+      });
+      await this._sleep(approach.dwellMs);
+      const dragPlan = planCursorPath({ x: startX, y: startY }, { x: endX, y: endY }, { speed, rng, allowOvershoot: false });
+      await this._dispatchCursorPath(tabId, dragPlan.points, { modifiers, button: 'left' });
+      await this._sleep(dragPlan.dwellMs);
+      await this._maybeBraveDelay(tabId);
+      await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x: endX,
+        y: endY,
+        button: 'left',
+        clickCount: 1,
+        modifiers,
+      });
+      return { dragged: true, from: [startX, startY], to: [endX, endY], humanized: true };
+    }
+
     await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
       type: 'mouseMoved',
       x: startX,
       y: startY,
       modifiers,
     });
+    await this._maybeBraveDelay(tabId);
     await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
       type: 'mousePressed',
       x: startX,
@@ -359,6 +614,7 @@ export class CdpInputController {
       clickCount: 1,
       modifiers,
     });
+    await this._maybeBraveDelay(tabId);
     await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
       type: 'mouseMoved',
       x: endX,
@@ -366,6 +622,7 @@ export class CdpInputController {
       button: 'left',
       modifiers,
     });
+    await this._maybeBraveDelay(tabId);
     await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
       type: 'mouseReleased',
       x: endX,
@@ -374,13 +631,32 @@ export class CdpInputController {
       clickCount: 1,
       modifiers,
     });
+    this._cursorByTab.set(tabId, { x: endX, y: endY });
     return { dragged: true, from: [startX, startY], to: [endX, endY] };
   }
 
-  async scroll(tabId, { x = 400, y = 300, direction = 'down', amount = 3 }) {
+  async scroll(tabId, { x = 400, y = 300, direction = 'down', amount = 3, humanize } = {}) {
     const px = (amount || 3) * 120;
     const deltaX = direction === 'left' ? -px : direction === 'right' ? px : 0;
     const deltaY = direction === 'up' ? -px : direction === 'down' ? px : 0;
+
+    if (humanize?.enabled) {
+      const rng = humanize.rng || Math.random;
+      const speed = humanize.speed || 'fast';
+      const ticks = planMomentumScroll({ deltaX, deltaY, speed, rng });
+      for (const tick of ticks) {
+        if (tick.delayMs > 0) await this._sleep(tick.delayMs);
+        await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
+          type: 'mouseWheel',
+          x,
+          y,
+          deltaX: tick.deltaX,
+          deltaY: tick.deltaY,
+        });
+      }
+      return { scrolled: true, deltaX, deltaY, ticks: ticks.length, humanized: true };
+    }
+
     await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
       type: 'mouseWheel',
       x,
@@ -391,21 +667,103 @@ export class CdpInputController {
     return { scrolled: true, deltaX, deltaY };
   }
 
-  async typeText(tabId, text) {
-    await this.sendCdp(tabId, 'Input.insertText', { text: String(text) });
-    return { typed: String(text).length };
+  async typeText(tabId, text, { humanize } = {}) {
+    const str = String(text);
+    const chars = [...str];
+    const delays = humanize?.enabled
+      ? planKeyDelays(str, { speed: humanize.speed || 'fast', rng: humanize.rng || Math.random })
+      : null;
+    let nonAsciiBuf = '';
+    const flushNonAscii = async () => {
+      if (!nonAsciiBuf) return;
+      const run = nonAsciiBuf;
+      nonAsciiBuf = '';
+      await this.sendCdp(tabId, 'Input.insertText', { text: run });
+    };
+
+    for (let i = 0; i < chars.length; i++) {
+      const ch = chars[i];
+      if (delays && i > 0 && delays[i] > 0) {
+        await this._sleep(delays[i]);
+      }
+      if (ch === '\r' || ch === '\n') {
+        await flushNonAscii();
+        if (ch === '\r' && chars[i + 1] === '\n') i++;
+        const enter = SPECIAL_KEYS.Enter;
+        await this.sendCdp(tabId, 'Input.dispatchKeyEvent', { ...enter, type: 'keyDown' });
+        const { text: _t, ...upEnter } = enter;
+        await this.sendCdp(tabId, 'Input.dispatchKeyEvent', { ...upEnter, type: 'keyUp' });
+        continue;
+      }
+      if (ch === '\t') {
+        await flushNonAscii();
+        const tab = SPECIAL_KEYS.Tab;
+        await this.sendCdp(tabId, 'Input.dispatchKeyEvent', { ...tab, type: 'rawKeyDown' });
+        await this.sendCdp(tabId, 'Input.dispatchKeyEvent', { ...tab, type: 'keyUp' });
+        continue;
+      }
+      const cp = ch.codePointAt(0);
+      if (cp >= 0x20 && cp <= 0x7e) {
+        await flushNonAscii();
+        const entry = US_ASCII_KEY_MAP[ch];
+        const base = {
+          key: ch,
+          code: entry?.code ?? '',
+          windowsVirtualKeyCode: entry?.keyCode ?? 0,
+          modifiers: entry?.shift ? 8 : 0,
+        };
+        await this.sendCdp(tabId, 'Input.dispatchKeyEvent', { ...base, text: ch, type: 'keyDown' });
+        await this.sendCdp(tabId, 'Input.dispatchKeyEvent', { ...base, type: 'keyUp' });
+      } else {
+        nonAsciiBuf += ch;
+      }
+    }
+    await flushNonAscii();
+    return humanize?.enabled ? { typed: str.length, humanized: true } : { typed: str.length };
   }
 
   /** Presses one combo ("cmd+a") or a space-separated sequence ("Tab Tab Enter"). */
-  async pressKey(tabId, combo, extraModifiers = '') {
+  async pressKey(tabId, combo, extraModifiers = '', repeat = 1) {
+    const count = Math.min(100, Math.max(1, Math.floor(Number(repeat) || 1)));
     const combos = String(combo).trim().split(/\s+/).filter(Boolean);
-    for (const c of combos.length ? combos : ['Enter']) {
-      const event = describeKey(c, extraModifiers);
-      await this.sendCdp(tabId, 'Input.dispatchKeyEvent', { ...event, type: event.text ? 'keyDown' : 'rawKeyDown' });
-      const { text: _text, commands: _commands, ...upEvent } = event;
-      await this.sendCdp(tabId, 'Input.dispatchKeyEvent', { ...upEvent, type: 'keyUp' });
+    const seq = combos.length ? combos : ['Enter'];
+    for (let i = 0; i < count; i++) {
+      for (const c of seq) {
+        const event = describeKey(c, extraModifiers);
+        await this.sendCdp(tabId, 'Input.dispatchKeyEvent', { ...event, type: event.text ? 'keyDown' : 'rawKeyDown' });
+        const { text: _text, commands: _commands, ...upEvent } = event;
+        await this.sendCdp(tabId, 'Input.dispatchKeyEvent', { ...upEvent, type: 'keyUp' });
+      }
     }
-    return { pressed: combo };
+    return count > 1 ? { pressed: combo, repeat: count } : { pressed: combo };
+  }
+
+  /** Sets files on a `<input type="file">` element directly via CDP DOM.setFileInputFiles. */
+  async setFileInputFiles(tabId, { selector, files }) {
+    if (!selector || typeof selector !== 'string') {
+      throw new Error('setFileInputFiles requires a selector');
+    }
+    if (!Array.isArray(files) || files.length === 0) {
+      throw new Error('setFileInputFiles requires a non-empty files array');
+    }
+    const doc = await this.sendCdp(tabId, 'DOM.getDocument', { depth: 1 });
+    const rootNodeId = doc?.root?.nodeId;
+    if (!rootNodeId) throw new Error('DOM.getDocument returned no root nodeId');
+    let found = await this.sendCdp(tabId, 'DOM.querySelector', { nodeId: rootNodeId, selector });
+    let nodeId = found?.nodeId || 0;
+    if (!nodeId) {
+      const pierced = await this.sendCdp(tabId, 'DOM.getDocument', { depth: -1, pierce: true });
+      const piercedRootId = pierced?.root?.nodeId;
+      if (piercedRootId) {
+        found = await this.sendCdp(tabId, 'DOM.querySelector', { nodeId: piercedRootId, selector });
+        nodeId = found?.nodeId || 0;
+      }
+    }
+    if (!nodeId) {
+      throw new Error(`File input not found for selector: ${selector}`);
+    }
+    await this.sendCdp(tabId, 'DOM.setFileInputFiles', { nodeId, files });
+    return { uploaded: true, mode: 'cdp-file-input', fileCount: files.length };
   }
 
   /**
@@ -417,7 +775,8 @@ export class CdpInputController {
     const useJpeg = format === 'jpeg';
     const clampedQuality = Math.min(100, Math.max(10, Math.round(Number(quality) || 78)));
     const tab = await this.chrome.tabs.get(tabId);
-    const justActivated = !tab.active;
+    const useCdpForBackground = !tab.active && Boolean(this.chrome.debugger);
+    const justActivated = !tab.active && !this.chrome.debugger;
     if (justActivated) {
       await this.chrome.tabs.update(tabId, { active: true });
     }
@@ -452,28 +811,36 @@ export class CdpInputController {
     }
 
     const captureOpts = useJpeg ? { format: 'jpeg', quality: clampedQuality } : { format: 'png' };
-    if (justActivated && this.activatePaintDelayMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, this.activatePaintDelayMs));
-    }
     let mimeType = useJpeg ? 'image/jpeg' : 'image/png';
     let base64Data;
-    try {
-      const dataUrl = await this.chrome.tabs.captureVisibleTab(tab.windowId, captureOpts);
-      mimeType = /^data:(image\/(?:png|jpeg));base64,/i.exec(dataUrl)?.[1]?.toLowerCase() || mimeType;
-      base64Data = dataUrl.replace(/^data:image\/\w+;base64,/, '');
-    } catch (captureErr) {
-      // captureVisibleTab reads back the window's on-screen surface, which fails
-      // ("image readback failed") when the window is occluded, minimized or in the
-      // background. The debugger renders the tab itself, so it still works there.
-      if (!this.chrome.debugger) throw captureErr;
-      let shot;
-      try {
-        shot = await this.sendCdp(tabId, 'Page.captureScreenshot', captureOpts);
-      } catch (cdpErr) {
-        throw new Error(`${captureErr?.message || captureErr} (debugger capture also failed: ${cdpErr?.message || cdpErr})`);
+    if (useCdpForBackground) {
+      const shot = await this.sendCdp(tabId, 'Page.captureScreenshot', captureOpts);
+      if (typeof shot?.data !== 'string' || !shot.data) {
+        throw new Error('Debugger capture returned empty screenshot');
       }
-      if (typeof shot?.data !== 'string' || !shot.data) throw captureErr;
       base64Data = shot.data;
+    } else {
+      if (justActivated && this.activatePaintDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, this.activatePaintDelayMs));
+      }
+      try {
+        const dataUrl = await this.chrome.tabs.captureVisibleTab(tab.windowId, captureOpts);
+        mimeType = /^data:(image\/(?:png|jpeg));base64,/i.exec(dataUrl)?.[1]?.toLowerCase() || mimeType;
+        base64Data = dataUrl.replace(/^data:image\/\w+;base64,/, '');
+      } catch (captureErr) {
+        // captureVisibleTab reads back the window's on-screen surface, which fails
+        // ("image readback failed") when the window is occluded, minimized or in the
+        // background. The debugger renders the tab itself, so it still works there.
+        if (!this.chrome.debugger) throw captureErr;
+        let shot;
+        try {
+          shot = await this.sendCdp(tabId, 'Page.captureScreenshot', captureOpts);
+        } catch (cdpErr) {
+          throw new Error(`${captureErr?.message || captureErr} (debugger capture also failed: ${cdpErr?.message || cdpErr})`);
+        }
+        if (typeof shot?.data !== 'string' || !shot.data) throw captureErr;
+        base64Data = shot.data;
+      }
     }
     let size = imageSize(base64Data, mimeType);
     if (size && size.width > viewportWidth * 1.01 && this.imageScaler) {

@@ -563,9 +563,15 @@ test('JavaScript dialogs opened by an action are reported and can be handled', a
   const ctx = await runtime.dispatchCommand('tabs_context', {});
   assert.equal(ctx.tabs[0].pendingDialog.message, 'Delete project?');
   await assert.rejects(runtime.dispatchCommand('read_page', { tabId }), /blocked by a JavaScript confirm dialog: "Delete project\?"/);
+  const beforeTypeCalls = mock.cdpCalls.filter(
+    (c) => c.method === 'Input.insertText' || c.method === 'Input.dispatchKeyEvent',
+  ).length;
   const blockedType = await runtime.dispatchCommand('computer', { tabId, action: 'type', text: 'x' });
   assert.equal(blockedType.dialogOpened.type, 'confirm');
-  assert.ok(!mock.cdpCalls.some((c) => c.method === 'Input.insertText')); // never sent behind the dialog
+  const afterTypeCalls = mock.cdpCalls.filter(
+    (c) => c.method === 'Input.insertText' || c.method === 'Input.dispatchKeyEvent',
+  ).length;
+  assert.equal(afterTypeCalls, beforeTypeCalls); // never sent behind the dialog
   // Coordinate clicks are refused too (reported, not queued behind the dialog)
   const blockedClick = await runtime.dispatchCommand('computer', { tabId, action: 'left_click', coordinate: [5, 5] });
   assert.equal(blockedClick.dialogOpened.message, 'Delete project?');
@@ -996,7 +1002,7 @@ test('Background tab loads settle on DOM readiness even when "complete" never ar
   assert.equal(await tm._isDomInteractive(created.tabId), false);
 });
 
-test('Screenshots fall back to CDP capture when captureVisibleTab fails (occluded/background window)', async () => {
+test('Background screenshots capture via CDP without activating the tab; active tabs fall back on captureVisibleTab failure', async () => {
   const mock = createMockChrome();
   const scaled = [];
   const runtime = createExtensionRuntime({
@@ -1018,10 +1024,10 @@ test('Screenshots fall back to CDP capture when captureVisibleTab fails (occlude
   };
   const captures = () => mock.cdpCalls.filter((c) => c.method === 'Page.captureScreenshot');
 
-  // JPEG (the default for the screenshot action): format/quality are forwarded, no clip
+  // Background tab captures directly via CDP without activating or calling captureVisibleTab
   const jpeg = await runtime.dispatchCommand('computer', { tabId, action: 'screenshot', quality: 55 });
-  assert.equal(visibleCalls, 1);
-  assert.equal(mock.tabsMap.get(tabId).active, true); // the tab was still brought to the front
+  assert.equal(visibleCalls, 0);
+  assert.equal(mock.tabsMap.get(tabId).active, false);
   assert.deepEqual(captures().at(-1).params, { format: 'jpeg', quality: 55 });
   assert.equal(jpeg.mimeType, 'image/jpeg');
   assert.ok(jpeg.base64Data.length > 0);
@@ -1044,7 +1050,8 @@ test('Screenshots fall back to CDP capture when captureVisibleTab fails (occlude
   assert.equal(retina.mimeType, 'image/png');
   mock.api.tabs.get = origGet;
 
-  // Both paths failing reports the original error plus the fallback failure
+  // Active tab: tries captureVisibleTab first, falls back to CDP, and reports both errors on double failure
+  mock.tabsMap.get(tabId).active = true;
   const origSend = mock.api.debugger.sendCommand;
   mock.api.debugger.sendCommand = async (target, method, params) => {
     if (method === 'Page.captureScreenshot') throw new Error('Target closed');
@@ -1054,5 +1061,398 @@ test('Screenshots fall back to CDP capture when captureVisibleTab fails (occlude
     runtime.dispatchCommand('computer', { tabId, action: 'screenshot' }),
     /image readback failed.*debugger capture also failed: Target closed/,
   );
+  assert.equal(visibleCalls, 1);
   await runtime.cdpInput.detachAll();
 });
+
+test('CdpInputController.typeText emits real key events for ASCII/whitespace and batches non-ASCII into insertText', async () => {
+  const { CdpInputController, describeKey } = await import('../extension/background/cdp-input.js');
+  // describeKey handles shifted uppercase and US-layout punctuation
+  assert.deepEqual(describeKey('A'), { key: 'A', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 8, text: 'A' });
+  assert.deepEqual(describeKey('!'), { key: '!', code: 'Digit1', windowsVirtualKeyCode: 49, modifiers: 8, text: '!' });
+  assert.deepEqual(describeKey('+'), { key: '+', code: 'Equal', windowsVirtualKeyCode: 187, modifiers: 8, text: '+' });
+
+  const mock = createMockChrome();
+  const cdp = new CdpInputController({ chromeApi: mock.api, isBrave: false });
+  const res = await cdp.typeText(1, 'aA!\t1\r\n안녕😀b');
+  assert.equal(res.typed, 'aA!\t1\r\n안녕😀b'.length);
+
+  // Focus emulation is enabled on attach
+  assert.ok(mock.cdpCalls.some((c) => c.method === 'Emulation.setFocusEmulationEnabled' && c.params.enabled === true));
+
+  const events = mock.cdpCalls.filter((c) => c.method === 'Input.dispatchKeyEvent' || c.method === 'Input.insertText');
+  const summary = events.map((c) =>
+    c.method === 'Input.insertText' ? ['insertText', c.params.text] : [c.params.type, c.params.key, c.params.code, c.params.modifiers, c.params.text],
+  );
+  assert.deepEqual(summary, [
+    ['keyDown', 'a', 'KeyA', 0, 'a'],
+    ['keyUp', 'a', 'KeyA', 0, undefined],
+    ['keyDown', 'A', 'KeyA', 8, 'A'],
+    ['keyUp', 'A', 'KeyA', 8, undefined],
+    ['keyDown', '!', 'Digit1', 8, '!'],
+    ['keyUp', '!', 'Digit1', 8, undefined],
+    ['rawKeyDown', 'Tab', 'Tab', undefined, undefined],
+    ['keyUp', 'Tab', 'Tab', undefined, undefined],
+    ['keyDown', '1', 'Digit1', 0, '1'],
+    ['keyUp', '1', 'Digit1', 0, undefined],
+    ['keyDown', 'Enter', 'Enter', undefined, '\r'],
+    ['keyUp', 'Enter', 'Enter', undefined, undefined],
+    ['insertText', '안녕😀'],
+    ['keyDown', 'b', 'KeyB', 0, 'b'],
+    ['keyUp', 'b', 'KeyB', 0, undefined],
+  ]);
+  await cdp.detachAll();
+});
+
+test('Brave CDP mouse mitigation applies delay only on Brave browsers', async () => {
+  const { CdpInputController } = await import('../extension/background/cdp-input.js');
+  const mock = createMockChrome();
+  const braveSleeps = [];
+  const braveCdp = new CdpInputController({
+    chromeApi: mock.api,
+    braveMouseDelayMs: 12,
+    sleepFn: async (ms) => braveSleeps.push(ms),
+  });
+  const origSend = mock.api.debugger.sendCommand;
+  mock.api.debugger.sendCommand = async (target, method, params) => {
+    if (method === 'Browser.getVersion') return { product: 'Brave/130.0', userAgent: 'Mozilla/5.0 Brave/130.0' };
+    return origSend(target, method, params);
+  };
+  await braveCdp.mouseClick(1, { x: 10, y: 20 });
+  assert.equal(braveSleeps.length, 2); // between moved->pressed and pressed->released
+  assert.deepEqual(braveSleeps, [12, 12]);
+  braveSleeps.length = 0;
+  await braveCdp.mouseHover(1, { x: 15, y: 25 });
+  assert.deepEqual(braveSleeps, [12]);
+  braveSleeps.length = 0;
+  await braveCdp.mouseDrag(1, { startX: 1, startY: 2, endX: 30, endY: 40 });
+  assert.deepEqual(braveSleeps, [12, 12, 12]);
+
+  const chromeSleeps = [];
+  const chromeCdp = new CdpInputController({
+    chromeApi: mock.api,
+    braveMouseDelayMs: 12,
+    sleepFn: async (ms) => chromeSleeps.push(ms),
+  });
+  mock.api.debugger.sendCommand = async (target, method, params) => {
+    if (method === 'Browser.getVersion') return { product: 'Chrome/130.0', userAgent: 'Mozilla/5.0 Chrome/130.0' };
+    return origSend(target, method, params);
+  };
+  await chromeCdp.mouseClick(1, { x: 10, y: 20 });
+  await chromeCdp.mouseHover(1, { x: 15, y: 25 });
+  await chromeCdp.mouseDrag(1, { startX: 1, startY: 2, endX: 30, endY: 40 });
+  assert.equal(chromeSleeps.length, 0);
+  await braveCdp.detachAll();
+  await chromeCdp.detachAll();
+});
+
+test('set_tab_focus activates tab and optionally focuses window', async () => {
+  const mock = createMockChrome();
+  const winUpdates = [];
+  mock.api.windows.update = async (windowId, patch) => {
+    winUpdates.push({ windowId, patch });
+    return { id: windowId, ...patch };
+  };
+  const runtime = createExtensionRuntime({ chromeApi: mock.api });
+  await runtime.init();
+  const { tabId } = await runtime.dispatchCommand('tabs_create', { url: 'https://example.com', active: false });
+  assert.equal(mock.tabsMap.get(tabId).active, false);
+
+  const resNoWin = await runtime.dispatchCommand('set_tab_focus', { tabId });
+  assert.deepEqual(resNoWin, { tabId, active: true, windowFocused: false });
+  assert.equal(mock.tabsMap.get(tabId).active, true);
+  assert.equal(winUpdates.length, 0);
+
+  const resWithWin = await runtime.dispatchCommand('set_tab_focus', { tabId, focus_window: true });
+  assert.deepEqual(resWithWin, { tabId, active: true, windowFocused: true });
+  assert.deepEqual(winUpdates, [{ windowId: 1, patch: { focused: true } }]);
+});
+
+test('upload_image supports CDP DOM.setFileInputFiles, needsFallback (dropzone & error), and multi-file uploadIds fallback', async () => {
+  const mock = createMockChrome();
+  const clearedMarkers = [];
+  let prepareResult = { found: true, isFileInput: true, selector: '[data-agy-file-target="m1"]' };
+  let lastUploadPayload = null;
+  mock.api.scripting.executeScript = async ({ func, args = [] }) => {
+    globalThis.__agyDomAgent = {
+      prepareFileTarget: ({ marker }) => ({ ...prepareResult, selector: prepareResult.isFileInput ? `[data-agy-file-target="${marker}"]` : undefined }),
+      clearFileTarget: ({ marker }) => {
+        clearedMarkers.push(marker);
+        return { cleared: true };
+      },
+      uploadFile: (payload) => {
+        lastUploadPayload = payload;
+        return { uploaded: true, mode: 'file-input', fileCount: payload.files?.length ?? 1, fileNames: payload.files?.map((f) => f.fileName) ?? [payload.fileName] };
+      },
+    };
+    return [{ result: await func(...args) }];
+  };
+  let queryAttempts = 0;
+  const origSend = mock.api.debugger.sendCommand;
+  mock.api.debugger.sendCommand = async (target, method, params) => {
+    mock.cdpCalls.push({ method, params });
+    if (method === 'DOM.getDocument') return { root: { nodeId: params.pierce ? 2 : 1 } };
+    if (method === 'DOM.querySelector') {
+      queryAttempts++;
+      // Simulate shadow DOM target: first query on root 1 returns 0, pierced root 2 finds nodeId 42
+      return { nodeId: params.nodeId === 2 ? 42 : 0 };
+    }
+    if (method === 'DOM.setFileInputFiles') return {};
+    return origSend(target, method, params);
+  };
+
+  const runtime = createExtensionRuntime({ chromeApi: mock.api });
+  await runtime.init();
+  const { tabId } = await runtime.dispatchCommand('tabs_create', { url: 'https://example.com' });
+
+  // 1. CDP path succeeds (including pierced shadow DOM retry) and clears marker
+  const cdpRes = await runtime.dispatchCommand('upload_image', {
+    tabId,
+    ref: 'ref_1',
+    files: ['/tmp/a.png', '/tmp/b.pdf'],
+  });
+  assert.deepEqual(cdpRes, {
+    uploaded: true,
+    mode: 'cdp-file-input',
+    fileCount: 2,
+    fileNames: ['a.png', 'b.pdf'],
+  });
+  assert.equal(queryAttempts, 2);
+  assert.equal(clearedMarkers.length, 1);
+  assert.deepEqual(
+    mock.cdpCalls.find((c) => c.method === 'DOM.setFileInputFiles').params,
+    { nodeId: 42, files: ['/tmp/a.png', '/tmp/b.pdf'] },
+  );
+
+  // 2. Dropzone target returns needsFallback
+  prepareResult = { found: true, isFileInput: false };
+  const dropRes = await runtime.dispatchCommand('upload_image', { tabId, ref: 'ref_2', files: ['/tmp/a.png'] });
+  assert.deepEqual(dropRes, { uploaded: false, needsFallback: true, reason: 'dropzone' });
+
+  // 3. Debugger error returns needsFallback and still clears marker
+  prepareResult = { found: true, isFileInput: true };
+  mock.api.debugger.sendCommand = async (_target, method) => {
+    if (method === 'DOM.setFileInputFiles') throw new Error('DOM mutation failed');
+    if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+    if (method === 'DOM.querySelector') return { nodeId: 9 };
+    return {};
+  };
+  const errRes = await runtime.dispatchCommand('upload_image', { tabId, ref: 'ref_1', files: ['/tmp/a.png'] });
+  assert.equal(errRes.uploaded, false);
+  assert.equal(errRes.needsFallback, true);
+  assert.match(errRes.reason, /DOM mutation failed/);
+  assert.equal(clearedMarkers.length, 2);
+
+  // 4. Multi-file chunked fallback via uploadIds
+  await runtime.dispatchCommand('upload_chunk', { uploadId: 'u1', index: 0, total: 1, data: 'QUJD' });
+  await runtime.dispatchCommand('upload_chunk', { uploadId: 'u2', index: 0, total: 1, data: 'REVF' });
+  const multiRes = await runtime.dispatchCommand('upload_image', {
+    tabId,
+    ref: 'ref_1',
+    uploadIds: [
+      { uploadId: 'u1', fileName: 'one.txt', mimeType: 'text/plain' },
+      { uploadId: 'u2', fileName: 'two.txt', mimeType: 'text/plain' },
+    ],
+  });
+  assert.equal(multiRes.fileCount, 2);
+  assert.deepEqual(lastUploadPayload.files, [
+    { fileName: 'one.txt', mimeType: 'text/plain', base64Data: 'QUJD' },
+    { fileName: 'two.txt', mimeType: 'text/plain', base64Data: 'REVF' },
+  ]);
+
+  // 5. Permissions summary displays multiple filenames cleanly
+  assert.equal(runtime.permissions._summarize('upload_image', { fileNames: ['a.png', 'b.png', 'c.png'] }), 'Upload 3 files');
+  assert.deepEqual(runtime.permissions._summaryMessage('upload_image', { files: ['/a.png', '/b.png'] }), {
+    summaryKey: 'summaryUpload',
+    summaryArgs: ['2 files'],
+  });
+  await runtime.cdpInput.detachAll();
+});
+
+test('Hit-test warnings are wired for ref, raw coords, and drag, omitted when empty, and safe on PDF viewers & dialogs', async () => {
+  const mock = createMockChrome();
+  const warningsFixture = [{ code: 'occluded', message: 'Covered by sticky header' }];
+  let hitTestCalls = 0;
+  mock.api.scripting.executeScript = async ({ func, args = [] }) => {
+    globalThis.__agyDomAgent = {
+      locatePoint: ({ ref }) =>
+        ref === 'ref_occ'
+          ? { found: true, x: 50, y: 60, warnings: warningsFixture }
+          : { found: true, x: 50, y: 60 },
+      hitTestPoint: () => {
+        hitTestCalls++;
+        return { warnings: warningsFixture };
+      },
+    };
+    return [{ result: await func(...args) }];
+  };
+  const runtime = createExtensionRuntime({ chromeApi: mock.api });
+  await runtime.init();
+  const { tabId } = await runtime.dispatchCommand('tabs_create', { url: 'https://example.com' });
+
+  // ref with warning attaches warnings; ref without warning omits key
+  const refWarn = await runtime.dispatchCommand('computer', { tabId, action: 'left_click', ref: 'ref_occ' });
+  assert.deepEqual(refWarn.warnings, warningsFixture);
+  assert.equal(hitTestCalls, 0);
+
+  const refClean = await runtime.dispatchCommand('computer', { tabId, action: 'left_click', ref: 'ref_clean' });
+  assert.equal('warnings' in refClean, false);
+
+  // raw coordinate & drag call hitTestPoint
+  const rawWarn = await runtime.dispatchCommand('computer', { tabId, action: 'hover', coordinate: [12, 34] });
+  assert.deepEqual(rawWarn.warnings, warningsFixture);
+  const dragWarn = await runtime.dispatchCommand('computer', {
+    tabId,
+    action: 'left_click_drag',
+    start_coordinate: [1, 2],
+    coordinate: [10, 20],
+  });
+  assert.deepEqual(dragWarn.warnings, warningsFixture);
+  assert.equal(hitTestCalls, 2);
+
+  // When scripting throws (PDF viewer), raw click still succeeds via CDP without falling back to syntheticDomAction
+  mock.api.scripting.executeScript = async () => {
+    throw new Error('Cannot access contents of the page');
+  };
+  const pdfClick = await runtime.dispatchCommand('computer', { tabId, action: 'left_click', coordinate: [33, 44] });
+  assert.equal(pdfClick.clicked, true);
+  assert.equal('warnings' in pdfClick, false);
+  await runtime.cdpInput.detachAll();
+});
+
+test('scroll_to, key repeat (1-100), debug_timings, shortcuts_execute, hello metadata, and constants sync', async () => {
+  const { isRestrictedUrl, READ_ONLY_TOOLS } = await import('../src/shared/constants.mjs');
+  const { isRestrictedTargetUrl, isReadOnlyAction } = await import('../extension/background/permissions.js');
+  assert.equal(isRestrictedUrl('opera://settings'), true);
+  assert.equal(isRestrictedTargetUrl('vivaldi://settings'), true);
+  assert.equal(isRestrictedTargetUrl('opera://settings'), true);
+  assert.equal(READ_ONLY_TOOLS.has('debug_timings'), true);
+  assert.equal(isReadOnlyAction('debug_timings', {}), true);
+
+  const mock = createMockChrome();
+  const helloMessages = [];
+  mock.api.runtime.connectNative = () => ({
+    onMessage: { addListener() {} },
+    onDisconnect: { addListener() {} },
+    postMessage: (msg) => {
+      if (msg?.type === 'hello') helloMessages.push(msg);
+    },
+    disconnect() {},
+  });
+  await mock.api.storage.local.set({
+    shortcuts: [
+      { name: 'Deploy Check', prompt: 'Open staging and verify health' },
+      { name: 'Login', prompt: 'Sign in with test account' },
+    ],
+  });
+
+  const runtime = createExtensionRuntime({ chromeApi: mock.api });
+  await runtime.init();
+  assert.equal(helloMessages.length, 1);
+  assert.match(helloMessages[0].meta.browserId, /^br_/);
+  assert.equal(typeof helloMessages[0].meta.browserName, 'string');
+
+  // Re-init preserves stable browserId
+  const firstId = helloMessages[0].meta.browserId;
+  const runtime2 = createExtensionRuntime({ chromeApi: mock.api });
+  await runtime2.init();
+  assert.equal(helloMessages[1].meta.browserId, firstId);
+
+  const { tabId } = await runtime.dispatchCommand('tabs_create', { url: 'https://example.com' });
+
+  // scroll_to reuses locatePoint and requires ref
+  await assert.rejects(runtime.dispatchCommand('computer', { tabId, action: 'scroll_to' }), /needs a ref/);
+  const scrolled = await runtime.dispatchCommand('computer', { tabId, action: 'scroll_to', ref: 'ref_1' });
+  assert.equal(scrolled.scrolled, true);
+  assert.equal(scrolled.ref, 'ref_1');
+  assert.equal(scrolled.x, 240);
+
+  // key repeat clamps to 1..100
+  mock.cdpCalls.length = 0;
+  const rep3 = await runtime.dispatchCommand('computer', { tabId, action: 'key', text: 'ArrowDown', repeat: 3 });
+  assert.deepEqual(rep3, { pressed: 'ArrowDown', repeat: 3 });
+  assert.equal(mock.cdpCalls.filter((c) => c.method === 'Input.dispatchKeyEvent' && c.params.key === 'ArrowDown').length, 6);
+
+  mock.cdpCalls.length = 0;
+  const repClamped = await runtime.dispatchCommand('computer', { tabId, action: 'key', text: 'ArrowUp', repeat: 250 });
+  assert.equal(repClamped.repeat, 100);
+  assert.equal(mock.cdpCalls.filter((c) => c.method === 'Input.dispatchKeyEvent' && c.params.key === 'ArrowUp').length, 200);
+
+  // shortcuts_execute: exact case-insensitive, substring fallback, missing error
+  assert.deepEqual(await runtime.dispatchCommand('shortcuts_execute', { name: 'login' }), {
+    found: true,
+    name: 'Login',
+    prompt: 'Sign in with test account',
+  });
+  assert.deepEqual(await runtime.dispatchCommand('shortcuts_execute', { name: 'deploy' }), {
+    found: true,
+    name: 'Deploy Check',
+    prompt: 'Open staging and verify health',
+  });
+  await assert.rejects(runtime.dispatchCommand('shortcuts_execute', { name: 'nonexistent' }), /not found/);
+
+  // debug_timings is read-only in ask mode and filters by tabId/limit
+  await runtime.permissions.setMode('ask');
+  const dbg = await runtime.dispatchCommand('debug_timings', { tabId, limit: 2 });
+  assert.ok(Array.isArray(dbg.timings));
+  assert.ok(dbg.timings.length <= 2);
+  assert.ok(dbg.timings.every((t) => t.tabId === tabId));
+  assert.equal(dbg.runtime.permissionMode, 'ask');
+  assert.equal(typeof dbg.runtime.attachedTabs, 'number');
+
+  // debug event stream records tool/cdp/input/hit/port events, handles invalid regex, and clears
+  const fullDebug = await runtime.dispatchCommand('debug', { limit: 500 });
+  assert.ok(fullDebug.events.some((e) => e.kind === 'port'));
+  assert.ok(fullDebug.events.some((e) => e.kind === 'cdp'));
+  assert.ok(fullDebug.events.some((e) => e.kind === 'input'));
+  assert.ok(fullDebug.events.some((e) => e.kind === 'tool'));
+  // Reading debug itself does not pollute the buffer
+  assert.equal(fullDebug.events.some((e) => e.message.startsWith('debug ')), false);
+
+  const badRegexDebug = await runtime.dispatchCommand('debug', { filter: '[unclosed', tabId });
+  assert.match(badRegexDebug.filterWarning, /Invalid regex/);
+
+  const clearedDebug = await runtime.dispatchCommand('debug', { kind: 'input', clear: true });
+  assert.ok(clearedDebug.count >= 1);
+  const afterClear = await runtime.dispatchCommand('debug', {});
+  assert.equal(afterClear.totalInBuffer, 0);
+  assert.equal(afterClear.droppedCount, 0);
+  await runtime.cdpInput.detachAll();
+});
+
+test('CdpInputController._detectBrave does not latch false on DialogOpenedError and retries once dialog clears', async () => {
+  const { CdpInputController } = await import('../extension/background/cdp-input.js');
+  const mock = createMockChrome();
+  let versionCalls = 0;
+  mock.api.debugger.sendCommand = async (_target, method) => {
+    if (method === 'Browser.getVersion') {
+      versionCalls++;
+      return { product: 'Brave/1.75.0', userAgent: 'Mozilla/5.0 Brave Chrome/133.0' };
+    }
+    return {};
+  };
+
+  const ctrl = new CdpInputController({ chromeApi: mock.api, sleepFn: async () => {} });
+  // Simulate an open dialog blocking sendCdp on tab 1
+  ctrl._dialogs.set(1, { type: 'alert', message: 'wait', url: 'https://example.com', openedAt: Date.now() });
+  // Note: Browser.getVersion does not start with Input., so force DialogOpenedError on first call directly
+  const origSendCdp = ctrl.sendCdp.bind(ctrl);
+  let throwDialogOnce = true;
+  ctrl.sendCdp = async (tabId, method, params) => {
+    if (method === 'Browser.getVersion' && throwDialogOnce) {
+      throwDialogOnce = false;
+      const { DialogOpenedError } = await import('../extension/background/cdp-input.js');
+      throw new DialogOpenedError({ type: 'alert', message: 'blocked' });
+    }
+    return origSendCdp(tabId, method, params);
+  };
+
+  assert.equal(await ctrl._detectBrave(1), false);
+  assert.equal(ctrl._isBrave, null); // must NOT latch false
+  ctrl._dialogs.delete(1);
+  assert.equal(await ctrl._detectBrave(1), true);
+  assert.equal(ctrl._isBrave, true);
+  assert.equal(versionCalls, 1);
+  await ctrl.detachAll();
+});
+

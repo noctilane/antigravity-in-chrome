@@ -296,6 +296,53 @@ export class BridgeClient {
     }
   }
 
+  async listBrowsers({ timeoutMs = 5000 } = {}) {
+    await this.ensureHub();
+    await this._maybeAdoptRemoteHub();
+    if (this._ownedHub) {
+      return this._ownedHub.listBrowsers();
+    }
+    const state = this._remoteState;
+    const res = await httpJsonRequest({
+      createConnection: this.createConnection,
+      socketPath: state.ipcSocketPath,
+      host: state.host,
+      port: state.port,
+      path: '/browsers',
+      method: 'GET',
+      headers: { 'x-agy-bridge-token': state.token },
+      timeoutMs,
+    });
+    if (!res.data?.ok) {
+      throw new Error(res.data?.error || 'Failed to list connected browsers');
+    }
+    return res.data.browsers;
+  }
+
+  async switchBrowser(browserId, { timeoutMs = 5000 } = {}) {
+    await this.ensureHub();
+    await this._maybeAdoptRemoteHub();
+    if (this._ownedHub) {
+      return this._ownedHub.switchBrowser(browserId);
+    }
+    const state = this._remoteState;
+    const res = await httpJsonRequest({
+      createConnection: this.createConnection,
+      socketPath: state.ipcSocketPath,
+      host: state.host,
+      port: state.port,
+      path: '/switch',
+      method: 'POST',
+      headers: { 'x-agy-bridge-token': state.token },
+      body: { browserId },
+      timeoutMs,
+    });
+    if (!res.data?.ok) {
+      throw new Error(res.data?.error || `Failed to switch browser to "${browserId}"`);
+    }
+    return res.data.result;
+  }
+
   async close() {
     if (this._ownedHub) {
       await this._ownedHub.close();

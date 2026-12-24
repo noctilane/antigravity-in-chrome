@@ -163,5 +163,29 @@
         "example": "avatar.png"
       }
     }
+  },
+  "demoRecorderHeading": {
+    "message": "Enregistreur de démo"
+  },
+  "demoRecorderHint": {
+    "message": "Enregistre les clics, saisies et notes sur les onglets liés (Alt+Clic démontre sans déclencher)."
+  },
+  "btnStartDemo": {
+    "message": "Enregistrer démo"
+  },
+  "btnStopDemo": {
+    "message": "Arrêter"
+  },
+  "btnMicOn": {
+    "message": "Micro : Activé"
+  },
+  "btnMicOff": {
+    "message": "Micro : Coupé"
+  },
+  "demoNotePlaceholder": {
+    "message": "Ajouter une narration ou une note..."
+  },
+  "btnAddNote": {
+    "message": "Ajouter"
   }
 }

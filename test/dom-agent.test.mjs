@@ -4,23 +4,106 @@ import test from 'node:test';
 import '../extension/content/dom-agent.js';
 import '../extension/content/page-monitors.js';
 
+class MiniShadowRoot {
+  constructor(host) {
+    this.nodeType = 11;
+    this.host = host;
+    this.childNodes = [];
+    this._elementFromPoint = null;
+  }
+
+  appendChild(child) {
+    if (typeof child === 'string') {
+      this.childNodes.push({ nodeType: 3, nodeValue: child });
+    } else {
+      child.parentElement = null;
+      child.parentNode = this;
+      this.childNodes.push(child);
+    }
+    return child;
+  }
+
+  get children() {
+    return this.childNodes.filter((n) => n.nodeType === 1);
+  }
+
+  elementFromPoint(x, y) {
+    return this._elementFromPoint ? this._elementFromPoint(x, y) : null;
+  }
+
+  querySelector(sel) {
+    return this.querySelectorAll(sel)[0] || null;
+  }
+
+  querySelectorAll(sel) {
+    const out = [];
+    const walk = (node) => {
+      for (const ch of node.children || []) {
+        if (matchMiniSelector(ch, sel)) out.push(ch);
+        walk(ch);
+      }
+    };
+    walk(this);
+    return out;
+  }
+
+  getElementById(id) {
+    return this.querySelectorAll('*').find((e) => e.id === id) || null;
+  }
+}
+
+function matchMiniSelector(el, s) {
+  if (s === '*') return true;
+  if (s === 'input[type="file"]') return el.tagName === 'INPUT' && (el.type || el.getAttribute('type') || '').toLowerCase() === 'file';
+  if (s === 'label[for]') return el.tagName === 'LABEL' && el.getAttribute('for') !== null;
+  const labelMatch = s.match(/^label\[for="(.+)"\]$/);
+  if (labelMatch) return el.tagName === 'LABEL' && el.getAttribute('for') === labelMatch[1];
+  const attrEqMatch = s.match(/^\[([a-zA-Z0-9_-]+)="(.+)"\]$/);
+  if (attrEqMatch) return el.getAttribute(attrEqMatch[1]) === attrEqMatch[2];
+  const attrPresenceMatch = s.match(/^\[([a-zA-Z0-9_-]+)\]$/);
+  if (attrPresenceMatch) return el.getAttribute(attrPresenceMatch[1]) !== null;
+  return s.split(',').some((part) => {
+    const trimmed = part.trim();
+    if (trimmed === '[role="main"]') return el.getAttribute('role') === 'main';
+    return el.tagName.toLowerCase() === trimmed.toLowerCase();
+  });
+}
+
 class MiniElement {
   constructor(tagName, attrs = {}, children = []) {
     this.nodeType = 1;
     this.tagName = tagName.toUpperCase();
     this.attrs = { ...attrs };
     this.id = attrs.id || '';
+    this.className = attrs.class || '';
     this.hidden = Boolean(attrs.hidden);
     this.disabled = Boolean(attrs.disabled);
     this.checked = Boolean(attrs.checked);
     this.value = attrs.value ?? '';
     this.type = attrs.type || '';
     this.parentElement = null;
+    this.parentNode = null;
     this.ownerDocument = null;
+    this.shadowRoot = null;
     this.isConnected = true;
     this.events = [];
     this.childNodes = [];
     for (const c of children) this.appendChild(c);
+  }
+
+  attachShadow({ mode = 'open' } = {}) {
+    const sr = new MiniShadowRoot(this);
+    if (mode === 'open') this.shadowRoot = sr;
+    return sr;
+  }
+
+  getRootNode() {
+    let cur = this;
+    while (cur) {
+      if (cur.nodeType === 11 || cur.nodeType === 9) return cur;
+      cur = cur.parentNode || cur.parentElement;
+    }
+    return this.ownerDocument || null;
   }
 
   appendChild(child) {
@@ -28,6 +111,7 @@ class MiniElement {
       this.childNodes.push({ nodeType: 3, nodeValue: child });
     } else {
       child.parentElement = this;
+      child.parentNode = this;
       this.childNodes.push(child);
     }
     return child;
@@ -54,10 +138,23 @@ class MiniElement {
     return name in this.attrs ? String(this.attrs[name]) : null;
   }
 
+  setAttribute(name, value) {
+    if (name === 'id') this.id = String(value);
+    if (name === 'class') this.className = String(value);
+    if (name === 'type') this.type = String(value);
+    this.attrs[name] = String(value);
+  }
+
+  removeAttribute(name) {
+    if (name === 'id') this.id = '';
+    if (name === 'class') this.className = '';
+    delete this.attrs[name];
+  }
+
   closest(selector) {
     let cur = this;
     while (cur) {
-      if (cur.tagName.toLowerCase() === selector.toLowerCase()) return cur;
+      if (cur.tagName?.toLowerCase() === selector.toLowerCase()) return cur;
       cur = cur.parentElement;
     }
     return null;
@@ -78,21 +175,9 @@ class MiniElement {
 
   querySelectorAll(sel) {
     const out = [];
-    const matchSel = (el, s) => {
-      if (s === '*') return true;
-      if (s === 'input[type="file"]') return el.tagName === 'INPUT' && el.type === 'file';
-      if (s === 'label[for]') return el.tagName === 'LABEL' && el.getAttribute('for') !== null;
-      const labelMatch = s.match(/^label\[for="(.+)"\]$/);
-      if (labelMatch) return el.tagName === 'LABEL' && el.getAttribute('for') === labelMatch[1];
-      return s.split(',').some((part) => {
-        const trimmed = part.trim();
-        if (trimmed === '[role="main"]') return el.getAttribute('role') === 'main';
-        return el.tagName.toLowerCase() === trimmed.toLowerCase();
-      });
-    };
     const walk = (node) => {
-      for (const ch of node.children) {
-        if (matchSel(ch, sel)) out.push(ch);
+      for (const ch of node.children || []) {
+        if (matchMiniSelector(ch, sel)) out.push(ch);
         walk(ch);
       }
     };
@@ -567,3 +652,337 @@ test('readPage does not repeat cells/list items inside a link or button, but kee
   assert.ok(lines.includes('p "Region paragraph"'), tree);
   assert.ok(lines.includes('li "Outside item"'), tree);
 });
+
+test('hidden <input type="file"> discovery in readPage and findElements without leaking hidden buttons', () => {
+  const hiddenWrapper = new MiniElement('div', { id: 'hidden-wrap', _style: { display: 'none' } }, [
+    new MiniElement('button', {}, ['Should stay hidden']),
+    new MiniElement('input', { type: 'file', 'aria-label': 'Hidden avatar', id: 'hidden-file' }),
+  ]);
+  const visibleFile = new MiniElement('input', { type: 'file', 'aria-label': 'Visible doc', id: 'vis-file' });
+  const hiddenDirect = new MiniElement('input', { type: 'file', hidden: true, 'aria-label': 'Hidden direct' });
+  const body = new MiniElement('body', {}, [hiddenWrapper, visibleFile, hiddenDirect]);
+  const doc = {
+    title: 'Uploads',
+    location: { href: 'https://files.example.com' },
+    body,
+    documentElement: body,
+    defaultView: {
+      Event,
+      getComputedStyle: (el) => el.attrs._style || { display: 'block', visibility: 'visible', opacity: '1' },
+    },
+    getElementById: (id) => body.querySelectorAll('*').find((e) => e.id === id) || null,
+    querySelector: (s) => body.querySelector(s),
+    querySelectorAll: (s) => body.querySelectorAll(s),
+  };
+  const agent = globalThis.__agyCreateDomAgent(doc);
+
+  const page = agent.readPage({ filter: 'all' });
+  assert.doesNotMatch(page.tree, /Should stay hidden/);
+  assert.match(page.tree, /\[ref_\d+\] file "Visible doc" type="file"(?! hidden)/);
+  assert.match(page.tree, /\[ref_\d+\] file "Hidden avatar" type="file" hidden/);
+  assert.match(page.tree, /\[ref_\d+\] file "Hidden direct" type="file" hidden/);
+  // Visible file input must not be emitted twice by the post-pass
+  assert.equal((page.tree.match(/Visible doc/g) || []).length, 1);
+
+  // findElements discovers hidden file inputs via CSS selector and semantic query
+  const byCss = agent.findElements({ query: 'input[type="file"]' });
+  assert.equal(byCss.count, 3);
+  const byName = agent.findElements({ query: 'Hidden avatar' });
+  assert.equal(byName.count, 1);
+  assert.equal(byName.matches[0].role, 'file');
+  // Hidden button remains excluded
+  assert.equal(agent.findElements({ query: 'Should stay hidden' }).count, 0);
+
+  // readPage({ ref_id }) targeting a self-hidden <input type="file"> still returns it
+  const hiddenDirectRef = agent.findElements({ query: 'Hidden direct' }).matches[0].ref;
+  const targeted = agent.readPage({ ref_id: hiddenDirectRef });
+  assert.match(targeted.tree, /\[ref_\d+\] file "Hidden direct" type="file" hidden/);
+});
+
+test('prepareFileTarget and clearFileTarget work in light DOM, containers, and open Shadow DOM', () => {
+  const lightFile = new MiniElement('input', { type: 'file', id: 'light-file' });
+  const host = new MiniElement('file-widget', { id: 'host' });
+  const sr = host.attachShadow({ mode: 'open' });
+  const shadowFile = new MiniElement('input', { type: 'file', id: 'shadow-file' });
+  sr.appendChild(shadowFile);
+  const dropzone = new MiniElement('div', { id: 'dropzone' }, ['Drop here']);
+  const body = new MiniElement('body', {}, [lightFile, host, dropzone]);
+  const doc = {
+    title: 'Markers',
+    location: { href: 'https://marker.example.com' },
+    body,
+    documentElement: body,
+    defaultView: { Event, getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }) },
+    getElementById: (id) => body.querySelectorAll('*').find((e) => e.id === id) || null,
+    querySelector: (s) => body.querySelector(s),
+    querySelectorAll: (s) => body.querySelectorAll(s),
+  };
+  const agent = globalThis.__agyCreateDomAgent(doc);
+
+  const lightRef = agent.findElements({ query: 'light-file' }).matches[0].ref;
+  const prepLight = agent.prepareFileTarget({ ref: lightRef, marker: 'm-light' });
+  assert.deepEqual(prepLight, {
+    found: true,
+    isFileInput: true,
+    selector: '[data-agy-file-target="m-light"]',
+  });
+  assert.equal(lightFile.getAttribute('data-agy-file-target'), 'm-light');
+  assert.deepEqual(agent.clearFileTarget({ marker: 'm-light' }), { cleared: true });
+  assert.equal(lightFile.getAttribute('data-agy-file-target'), null);
+
+  // Shadow host containing an <input type="file"> inside open shadowRoot
+  const hostRef = agent.findElements({ query: 'host' }).matches[0].ref;
+  const prepShadow = agent.prepareFileTarget({ ref: hostRef, marker: 'm-shadow' });
+  assert.deepEqual(prepShadow, {
+    found: true,
+    isFileInput: true,
+    selector: '[data-agy-file-target="m-shadow"]',
+  });
+  assert.equal(shadowFile.getAttribute('data-agy-file-target'), 'm-shadow');
+  assert.deepEqual(agent.clearFileTarget({ marker: 'm-shadow' }), { cleared: true });
+  assert.equal(shadowFile.getAttribute('data-agy-file-target'), null);
+  // Clearing again returns cleared: false
+  assert.deepEqual(agent.clearFileTarget({ marker: 'm-shadow' }), { cleared: false });
+
+  // Dropzone without file input
+  const dropRef = agent.findElements({ query: 'dropzone' }).matches[0].ref;
+  assert.deepEqual(agent.prepareFileTarget({ ref: dropRef, marker: 'm-drop' }), {
+    found: true,
+    isFileInput: false,
+  });
+});
+
+test('uploadFile supports multi-file arrays for both file-input and dropzone, preserving single-file compatibility', () => {
+  const host = new MiniElement('shadow-uploader', { id: 'uploader' });
+  const sr = host.attachShadow({ mode: 'open' });
+  const shadowFile = new MiniElement('input', { type: 'file', id: 'multi-file' });
+  sr.appendChild(shadowFile);
+  const dropzone = new MiniElement('div', { id: 'drop' }, ['Drop files']);
+  const body = new MiniElement('body', {}, [host, dropzone]);
+
+  class FakeDataTransfer {
+    constructor() {
+      const files = [];
+      this.files = files;
+      this.items = { add: (f) => files.push(f) };
+    }
+  }
+
+  const doc = {
+    title: 'MultiUpload',
+    location: { href: 'https://upload.example.com' },
+    body,
+    documentElement: body,
+    defaultView: {
+      Event,
+      File,
+      DataTransfer: FakeDataTransfer,
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    },
+    getElementById: (id) => body.querySelectorAll('*').find((e) => e.id === id) || null,
+    querySelector: (s) => body.querySelector(s),
+    querySelectorAll: (s) => body.querySelectorAll(s),
+  };
+  const agent = globalThis.__agyCreateDomAgent(doc);
+
+  // Multi-file into file-input inside Shadow DOM
+  const uploaderRef = agent.findElements({ query: 'uploader' }).matches[0].ref;
+  const multiRes = agent.uploadFile({
+    ref: uploaderRef,
+    files: [
+      { fileName: 'a.txt', mimeType: 'text/plain', base64Data: Buffer.from('hello').toString('base64') },
+      { fileName: 'b.png', mimeType: 'image/png', base64Data: Buffer.from('PNG!').toString('base64') },
+    ],
+  });
+  assert.deepEqual(multiRes, {
+    uploaded: true,
+    mode: 'file-input',
+    fileCount: 2,
+    fileName: 'a.txt',
+    fileNames: ['a.txt', 'b.png'],
+    size: 9,
+  });
+  assert.equal(shadowFile.files.length, 2);
+  assert.deepEqual(shadowFile.files.map((f) => f.name), ['a.txt', 'b.png']);
+  assert.deepEqual(shadowFile.events, ['input', 'change']);
+
+  // Multi-file into dropzone
+  const dropRef = agent.findElements({ query: 'drop' }).matches[0].ref;
+  const dropRes = agent.uploadFile({
+    ref: dropRef,
+    files: [
+      { fileName: 'x.pdf', mimeType: 'application/pdf', base64Data: Buffer.from('PDF').toString('base64') },
+      { fileName: 'y.jpg', mimeType: 'image/jpeg', base64Data: Buffer.from('JPG12').toString('base64') },
+    ],
+  });
+  assert.deepEqual(dropRes, {
+    uploaded: true,
+    mode: 'dropzone',
+    fileCount: 2,
+    fileName: 'x.pdf',
+    fileNames: ['x.pdf', 'y.jpg'],
+    size: 8,
+  });
+  assert.deepEqual(dropzone.events, ['dragenter', 'dragover', 'drop']);
+
+  // Single-file backwards-compatible call
+  const singleRes = agent.uploadFile({
+    ref: dropRef,
+    fileName: 'only.txt',
+    mimeType: 'text/plain',
+    base64Data: Buffer.from('one').toString('base64'),
+  });
+  assert.deepEqual(singleRes, {
+    uploaded: true,
+    mode: 'dropzone',
+    fileCount: 1,
+    fileName: 'only.txt',
+    fileNames: ['only.txt'],
+    size: 3,
+  });
+});
+
+test('open and nested Shadow DOM support across readPage, findElements, getPageText, labels, hidden host, locateTarget', () => {
+  const outerHost = new MiniElement('outer-card', { id: 'outer' }, [
+    new MiniElement('span', {}, ['Light slotted text']),
+  ]);
+  const outerSr = outerHost.attachShadow({ mode: 'open' });
+  const heading = new MiniElement('h2', {}, ['Shadow Heading']);
+  const slot = new MiniElement('slot', {});
+  const lblTitle = new MiniElement('span', { id: 'sr-title' }, ['Shadow Nickname']);
+  const labelledInput = new MiniElement('input', { id: 'nick', 'aria-labelledby': 'sr-title' });
+  const innerHost = new MiniElement('inner-widget', { id: 'inner' });
+  const innerSr = innerHost.attachShadow({ mode: 'open' });
+  const innerLabel = new MiniElement('label', { for: 'inner-email' }, ['Inner Email']);
+  const innerInput = new MiniElement('input', { id: 'inner-email', type: 'email' });
+  const innerBtn = new MiniElement('button', { _rect: { left: 50, top: 60, width: 80, height: 30 } }, ['Shadow Submit']);
+  innerSr.appendChild(innerLabel);
+  innerSr.appendChild(innerInput);
+  innerSr.appendChild(innerBtn);
+  outerSr.appendChild(heading);
+  outerSr.appendChild(slot);
+  outerSr.appendChild(lblTitle);
+  outerSr.appendChild(labelledInput);
+  outerSr.appendChild(innerHost);
+
+  // Hidden shadow host ancestor must make nested shadow button excluded by findElements
+  const hiddenHost = new MiniElement('hidden-card', { hidden: true });
+  const hiddenSr = hiddenHost.attachShadow({ mode: 'open' });
+  hiddenSr.appendChild(new MiniElement('button', {}, ['Ghost Shadow Button']));
+
+  const body = new MiniElement('body', {}, [outerHost, hiddenHost]);
+  const doc = {
+    title: 'Shadow',
+    location: { href: 'https://shadow.example.com' },
+    body,
+    documentElement: body,
+    defaultView: {
+      Event,
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    },
+    getElementById: (id) => body.querySelectorAll('*').find((e) => e.id === id) || null,
+    querySelector: (s) => body.querySelector(s),
+    querySelectorAll: (s) => body.querySelectorAll(s),
+    elementFromPoint: (x, y) => (x === 90 && y === 75 ? outerHost : null),
+  };
+  outerSr._elementFromPoint = (x, y) => (x === 90 && y === 75 ? innerHost : null);
+  innerSr._elementFromPoint = (x, y) => (x === 90 && y === 75 ? innerBtn : null);
+
+  const agent = globalThis.__agyCreateDomAgent(doc);
+
+  // readPage sees shadow + nested shadow + labels, and does not double-visit slotted text
+  const page = agent.readPage({ filter: 'all' });
+  assert.match(page.tree, /heading "Shadow Heading" \[level=2\]/);
+  assert.match(page.tree, /textbox "Shadow Nickname"/);
+  assert.match(page.tree, /textbox "Inner Email"/);
+  assert.match(page.tree, /button "Shadow Submit"/);
+  assert.doesNotMatch(page.tree, /Ghost Shadow Button/);
+
+  // findElements finds shadow nodes and respects hidden shadow host ancestor
+  assert.equal(agent.findElements({ query: 'Shadow Submit' }).count, 1);
+  const innerEmailMatches = agent.findElements({ query: 'Inner Email' }).matches;
+  assert.ok(innerEmailMatches.some((m) => m.tag === 'input' && m.name === 'Inner Email'));
+  assert.equal(agent.findElements({ query: 'Ghost Shadow Button' }).count, 0);
+
+  // getPageText includes shadow content and slotted light text exactly once
+  const pageText = agent.getPageText().text;
+  assert.match(pageText, /## Shadow Heading/);
+  assert.equal((pageText.match(/Light slotted text/g) || []).length, 1);
+
+  // locateTarget pierces nested open shadow roots
+  const target = agent.locateTarget({ coordinate: [90, 75] });
+  assert.equal(target.el, innerBtn);
+});
+
+test('hitTestPoint and locatePoint emit warnings for occluded, empty_background, inactive_label, and skip overlay', () => {
+  const stickyHeader = new MiniElement('header', {
+    id: 'sticky-nav',
+    class: 'top-bar sticky',
+    _style: { display: 'block', visibility: 'visible', opacity: '1', position: 'sticky' },
+  }, ['Site Header']);
+  const targetBtn = new MiniElement('button', {
+    id: 'buy-btn',
+    _rect: { left: 100, top: 100, width: 100, height: 40 },
+  }, ['Buy Now']);
+  const inactiveLabel = new MiniElement('label', { id: 'plain-label' }, ['Just text']);
+  const activeLabel = new MiniElement('label', { for: 'buy-btn' }, ['Buy label']);
+  const overlay = new MiniElement('div', { id: '__antigravity-chrome-overlay' }, [
+    new MiniElement('span', {}, ['Overlay Pill']),
+  ]);
+  const host = new MiniElement('shadow-btn-host', {});
+  const sr = host.attachShadow({ mode: 'open' });
+  const srBtn = new MiniElement('button', { _rect: { left: 300, top: 300, width: 100, height: 40 } }, ['Shadow Buy']);
+  sr.appendChild(srBtn);
+  sr._elementFromPoint = (x, y) => (x === 350 && y === 320 ? srBtn : null);
+
+  const body = new MiniElement('body', {}, [stickyHeader, targetBtn, inactiveLabel, activeLabel, host, overlay]);
+  const doc = {
+    title: 'HitTest',
+    location: { href: 'https://hit.example.com' },
+    body,
+    documentElement: body,
+    defaultView: {
+      Event,
+      getComputedStyle: (el) => el.attrs._style || { display: 'block', visibility: 'visible', opacity: '1' },
+    },
+    getElementById: (id) => body.querySelectorAll('*').find((e) => e.id === id) || null,
+    querySelector: (s) => body.querySelector(s),
+    querySelectorAll: (s) => body.querySelectorAll(s),
+    elementsFromPoint: (x, y) => {
+      if (x === 150 && y === 120) return [overlay, stickyHeader, targetBtn, body];
+      if (x === 5 && y === 5) return [body];
+      if (x === 20 && y === 20) return [inactiveLabel, body];
+      if (x === 30 && y === 30) return [activeLabel, body];
+      if (x === 350 && y === 320) return [overlay, host, body];
+      return [];
+    },
+  };
+  const agent = globalThis.__agyCreateDomAgent(doc);
+
+  const buyRef = agent.findElements({ query: 'Buy label' }).matches.find((m) => m.tag === 'button').ref;
+  const occludedPoint = agent.locatePoint({ ref: buyRef });
+  assert.ok(Array.isArray(occludedPoint.warnings));
+  assert.equal(occludedPoint.warnings.length, 1);
+  assert.equal(occludedPoint.warnings[0].code, 'occluded');
+  assert.equal(occludedPoint.warnings[0].topElement.tag, 'header');
+  assert.equal(occludedPoint.warnings[0].topElement.id, 'sticky-nav');
+  assert.equal(occludedPoint.warnings[0].topElement.position, 'sticky');
+
+  // Empty background
+  const emptyRes = agent.hitTestPoint({ x: 5, y: 5 });
+  assert.equal(emptyRes.warnings.length, 1);
+  assert.equal(emptyRes.warnings[0].code, 'empty_background');
+
+  // Inactive vs active label
+  const inactiveRes = agent.hitTestPoint({ x: 20, y: 20 });
+  assert.equal(inactiveRes.warnings.length, 1);
+  assert.equal(inactiveRes.warnings[0].code, 'inactive_label');
+  const activeRes = agent.hitTestPoint({ x: 30, y: 30 });
+  assert.equal(activeRes.warnings.length, 0);
+
+  // Unoccluded shadow button (overlay skipped): no warnings property attached to locatePoint
+  const shadowRef = agent.findElements({ query: 'Shadow Buy' }).matches[0].ref;
+  const shadowPoint = agent.locatePoint({ ref: shadowRef });
+  assert.equal('warnings' in shadowPoint, false);
+});
+

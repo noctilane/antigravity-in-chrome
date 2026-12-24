@@ -55,7 +55,8 @@
       ],
       "js": [
         "content/dom-agent.js",
-        "content/overlay.js"
+        "content/overlay.js",
+        "content/recorder.js"
       ],
       "run_at": "document_idle"
     }

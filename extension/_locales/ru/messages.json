@@ -163,5 +163,29 @@
         "example": "avatar.png"
       }
     }
+  },
+  "demoRecorderHeading": {
+    "message": "Запись демо"
+  },
+  "demoRecorderHint": {
+    "message": "Записывает клики, ввод и заметки в прикрепленных вкладках (Alt+клик показывает без выполнения)."
+  },
+  "btnStartDemo": {
+    "message": "Записать демо"
+  },
+  "btnStopDemo": {
+    "message": "Остановить запись"
+  },
+  "btnMicOn": {
+    "message": "Микр.: Вкл"
+  },
+  "btnMicOff": {
+    "message": "Микр.: Выкл"
+  },
+  "demoNotePlaceholder": {
+    "message": "Добавить комментарий или заметку..."
+  },
+  "btnAddNote": {
+    "message": "Добавить"
   }
 }

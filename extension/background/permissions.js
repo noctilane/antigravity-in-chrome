@@ -6,7 +6,12 @@ const READ_ONLY_METHODS = new Set([
   'read_console_messages',
   'read_network_requests',
   'shortcuts_list',
+  'debug',
+  'debug_timings',
+  'get_config',
 ]);
+
+const CONFIG_METHODS = new Set(['set_config', 'audit_replay', 'demo_recorder']);
 
 const READ_ONLY_COMPUTER = new Set(['screenshot', 'zoom', 'wait']);
 
@@ -17,6 +22,8 @@ const BLOCKED_PREFIXES = [
   'devtools:',
   'edge:',
   'brave:',
+  'vivaldi:',
+  'opera:',
   'view-source:',
   'javascript:',
 ];
@@ -44,6 +51,8 @@ export function isReadOnlyAction(method, params = {}) {
   if (READ_ONLY_METHODS.has(method)) return true;
   if (method === 'computer') return READ_ONLY_COMPUTER.has(params?.action);
   if (method === 'gif_creator') return params?.action !== 'export';
+  if (method === 'audit_replay') return params?.action !== 'export';
+  if (method === 'demo_recorder') return ['status', 'list', 'get'].includes(params?.action);
   return false;
 }
 
@@ -112,7 +121,12 @@ export class PermissionController {
       throw new Error(`Domain "${domain}" is blocked in Antigravity in Chrome settings`);
     }
 
-    if (this.mode === 'skip_all' || this.mode === 'auto' || isReadOnlyAction(method, params)) {
+    if (
+      this.mode === 'skip_all' ||
+      this.mode === 'auto' ||
+      isReadOnlyAction(method, params) ||
+      CONFIG_METHODS.has(method)
+    ) {
       return true;
     }
 
@@ -178,6 +192,17 @@ export class PermissionController {
     }));
   }
 
+  _uploadSummaryTarget(params) {
+    if (Array.isArray(params.fileNames) && params.fileNames.length > 1) return `${params.fileNames.length} files`;
+    if (Array.isArray(params.files) && params.files.length > 1) return `${params.files.length} files`;
+    if (Array.isArray(params.uploadIds) && params.uploadIds.length > 1) return `${params.uploadIds.length} files`;
+    if (Array.isArray(params.fileNames) && params.fileNames[0]) return String(params.fileNames[0]);
+    if (Array.isArray(params.files) && typeof params.files[0] === 'string') {
+      return params.files[0].split(/[\\/]/).pop() || 'file';
+    }
+    return String(params.fileName || 'file');
+  }
+
   // i18n: the side panel renders summaryKey via chrome.i18n, falling back to `summary`.
   _summaryMessage(method, params) {
     if (method === 'navigate') return { summaryKey: 'summaryNavigate', summaryArgs: [String(params.url ?? '')] };
@@ -186,7 +211,7 @@ export class PermissionController {
     if (method === 'handle_dialog') {
       return { summaryKey: params.action === 'accept' ? 'summaryAcceptDialog' : 'summaryDismissDialog', summaryArgs: [] };
     }
-    if (method === 'upload_image') return { summaryKey: 'summaryUpload', summaryArgs: [String(params.fileName || 'file')] };
+    if (method === 'upload_image') return { summaryKey: 'summaryUpload', summaryArgs: [this._uploadSummaryTarget(params)] };
     return {};
   }
 
@@ -196,7 +221,9 @@ export class PermissionController {
     if (method === 'form_input') return `Fill ${params.ref}`;
     if (method === 'javascript_tool') return 'Execute JavaScript in page';
     if (method === 'handle_dialog') return `${params.action === 'accept' ? 'Accept' : 'Dismiss'} page dialog`;
-    if (method === 'upload_image') return `Upload ${params.fileName || 'file'}`;
+    if (method === 'upload_image') return `Upload ${this._uploadSummaryTarget(params)}`;
+    if (method === 'set_tab_focus') return `Focus tab ${params.tabId}`;
+    if (method === 'shortcuts_execute') return `Execute shortcut ${params.name || ''}`.trim();
     return method;
   }
 }

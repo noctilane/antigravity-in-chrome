@@ -37,8 +37,16 @@ export function getDefaultBridgePaths() {
 // sun_path is 104 bytes on macOS and 108 on Linux (including the NUL terminator).
 const MAX_SOCKET_PATH = 100;
 
-export function getDefaultIpcSocketPath(baseDir, { platform = process.platform, env = process.env } = {}) {
-  if (platform === 'win32') return null;
+export function isNamedPipePath(p) {
+  return typeof p === 'string' && /^\\\\\.\\pipe\\.+$/i.test(p);
+}
+
+export function getDefaultIpcSocketPath(baseDir, { platform = process.platform, env = process.env, user } = {}) {
+  if (platform === 'win32') {
+    const rawUser = user ?? env.USERNAME ?? env.USER ?? 'user';
+    const sanitized = String(rawUser).replace(/[^a-zA-Z0-9._-]/g, '_') || 'user';
+    return `\\\\.\\pipe\\antigravity-in-chrome-${sanitized}`;
+  }
   const legacy = path.join(os.tmpdir(), `agy-chrome-${process.getuid?.() ?? 'user'}.sock`);
   // macOS tmpdir is already a per-user 0700 directory. On Linux /tmp is shared, so prefer a
   // private 0700 directory to avoid the window between listen() and chmod().
@@ -91,16 +99,72 @@ export class BridgeHub extends EventEmitter {
     this._ipcServer = null;
     this._tcpServer = null;
     this._heartbeatTimer = null;
-    this._extensionConn = null;
-    this._extensionMeta = null;
+    this._extensionConns = new Map();
+    this._activeBrowserId = null;
+    this._nextConnId = 1;
     this._nextReqId = 1;
     this._pending = new Map();
     this._startedAt = Date.now();
     this._closed = false;
   }
 
+  _getActiveEntry() {
+    if (this._activeBrowserId) {
+      const active = this._extensionConns.get(this._activeBrowserId);
+      if (active && active.conn.readyState === 1) return active;
+    }
+    for (const [id, entry] of this._extensionConns) {
+      if (entry.conn.readyState === 1) {
+        this._activeBrowserId = id;
+        return entry;
+      }
+    }
+    return null;
+  }
+
+  get _extensionConn() {
+    return this._getActiveEntry()?.conn ?? null;
+  }
+
+  get _extensionMeta() {
+    return this._getActiveEntry()?.meta ?? null;
+  }
+
   get isExtensionConnected() {
-    return Boolean(this._extensionConn && this._extensionConn.readyState === 1);
+    return Boolean(this._getActiveEntry());
+  }
+
+  listBrowsers() {
+    const activeId = this._getActiveEntry()?.browserId ?? null;
+    const browsers = [];
+    for (const entry of this._extensionConns.values()) {
+      if (entry.conn.readyState !== 1) continue;
+      browsers.push({
+        browserId: entry.browserId,
+        browserName: entry.meta.browserName || 'Chrome',
+        active: entry.browserId === activeId,
+        connectedAt: entry.meta.connectedAt,
+        transport: entry.meta.transport,
+        ...(entry.meta.extensionVersion ? { extensionVersion: entry.meta.extensionVersion } : {}),
+      });
+    }
+    return browsers;
+  }
+
+  switchBrowser(browserId) {
+    if (typeof browserId !== 'string' || !browserId.trim()) {
+      throw new Error('browserId is required');
+    }
+    const entry = this._extensionConns.get(browserId);
+    if (!entry || entry.conn.readyState !== 1) {
+      throw new Error(`Browser not found or not connected: ${browserId}`);
+    }
+    this._activeBrowserId = entry.browserId;
+    return {
+      switched: true,
+      browserId: entry.browserId,
+      browserName: entry.meta.browserName || 'Chrome',
+    };
   }
 
   async start() {
@@ -114,21 +178,26 @@ export class BridgeHub extends EventEmitter {
     const upgradeHandler = (req, socket, head) => this._handleUpgrade(req, socket, head);
 
     if (this.ipcSocketPath) {
-      ensurePrivateDir(path.dirname(this.ipcSocketPath));
-      try {
-        fs.unlinkSync(this.ipcSocketPath);
-      } catch {
-        // ignore missing socket file
+      const isPipe = isNamedPipePath(this.ipcSocketPath);
+      if (!isPipe) {
+        ensurePrivateDir(path.dirname(this.ipcSocketPath));
+        try {
+          fs.unlinkSync(this.ipcSocketPath);
+        } catch {
+          // ignore missing socket file
+        }
       }
       this._ipcServer = http.createServer(handler);
       this._ipcServer.on('upgrade', upgradeHandler);
       await new Promise((resolve, reject) => {
         this._ipcServer.once('error', reject);
         this._ipcServer.listen(this.ipcSocketPath, () => {
-          try {
-            fs.chmodSync(this.ipcSocketPath, 0o600);
-          } catch {
-            // ignore chmod failure on unsupported filesystems
+          if (!isPipe) {
+            try {
+              fs.chmodSync(this.ipcSocketPath, 0o600);
+            } catch {
+              // ignore chmod failure on unsupported filesystems
+            }
           }
           resolve();
         });
@@ -166,8 +235,10 @@ export class BridgeHub extends EventEmitter {
     this._writeStateFile();
 
     this._heartbeatTimer = setInterval(() => {
-      if (this.isExtensionConnected) {
-        this._extensionConn.ping('hb');
+      for (const entry of this._extensionConns.values()) {
+        if (entry.conn.readyState === 1) {
+          entry.conn.ping('hb');
+        }
       }
     }, this.heartbeatIntervalMs);
     if (this.unrefTimers) this._heartbeatTimer.unref();
@@ -228,6 +299,62 @@ export class BridgeHub extends EventEmitter {
       });
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(body);
+      return;
+    }
+
+    if (req.method === 'GET' && req.url === '/browsers') {
+      if (req.headers.origin || !this._isNativeHostToken(req)) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Unauthorized bridge token' }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, browsers: this.listBrowsers() }));
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/switch') {
+      if (req.headers.origin || !this._isNativeHostToken(req)) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Unauthorized bridge token' }));
+        return;
+      }
+      const chunks = [];
+      let totalBytes = 0;
+      let aborted = false;
+      req.on('error', () => {
+        aborted = true;
+      });
+      req.on('data', (c) => {
+        if (aborted) return;
+        totalBytes += c.length;
+        if (totalBytes > 64 * 1024) {
+          aborted = true;
+          if (!res.writableEnded && !res.destroyed) {
+            res.writeHead(413, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: 'Switch payload too large' }));
+          }
+          req.destroy();
+          return;
+        }
+        chunks.push(c);
+      });
+      req.on('end', () => {
+        if (aborted) return;
+        try {
+          const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          const result = this.switchBrowser(payload?.browserId);
+          if (!res.writableEnded && !res.destroyed) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: true, result }));
+          }
+        } catch (err) {
+          if (!res.writableEnded && !res.destroyed) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: err.message || String(err) }));
+          }
+        }
+      });
       return;
     }
 
@@ -373,18 +500,22 @@ export class BridgeHub extends EventEmitter {
   }
 
   _attachExtensionConnection(conn, meta) {
-    if (this._extensionConn && this._extensionConn !== conn) {
-      // Prefer native-messaging or newer connection cleanly
-      try {
-        this._extensionConn.close(1000, 'Replaced by newer extension connection');
-      } catch {
-        // ignore
-      }
+    const initialId = `conn_${this._nextConnId++}`;
+    const entry = {
+      browserId: initialId,
+      conn,
+      meta: {
+        ...meta,
+        browserId: initialId,
+        browserName: meta.browserName || 'Chrome',
+        connectedAt: Date.now(),
+      },
+    };
+    this._extensionConns.set(initialId, entry);
+    if (!this._activeBrowserId || !this._extensionConns.has(this._activeBrowserId)) {
+      this._activeBrowserId = initialId;
     }
-
-    this._extensionConn = conn;
-    this._extensionMeta = { ...meta, connectedAt: Date.now() };
-    this.emit('extension:connected', this._extensionMeta);
+    this.emit('extension:connected', entry.meta);
 
     conn.on('message', (raw) => {
       let msg;
@@ -397,7 +528,41 @@ export class BridgeHub extends EventEmitter {
       if (msg.type === 'hello') {
         const version = msg.meta?.extensionVersion;
         if (typeof version === 'string' && version.length <= 32) {
-          this._extensionMeta = { ...this._extensionMeta, extensionVersion: version };
+          entry.meta = { ...entry.meta, extensionVersion: version };
+        }
+        const browserName = msg.meta?.browserName;
+        if (typeof browserName === 'string' && browserName.trim() && browserName.length <= 64) {
+          entry.meta = { ...entry.meta, browserName: browserName.trim() };
+        }
+        const declaredId = msg.meta?.browserId;
+        if (typeof declaredId === 'string' && declaredId.trim() && declaredId.length <= 128) {
+          const newId = declaredId.trim();
+          const oldId = entry.browserId;
+          if (newId !== oldId) {
+            const wasActive = this._activeBrowserId === newId || this._activeBrowserId === oldId;
+            const existing = this._extensionConns.get(newId);
+            if (existing && existing.conn !== conn) {
+              this._rejectPendingForBrowser(newId, 'Replaced by newer extension connection');
+            }
+            this._extensionConns.delete(oldId);
+            entry.browserId = newId;
+            entry.meta = { ...entry.meta, browserId: newId };
+            this._extensionConns.set(newId, entry);
+            // Update any in-flight pending entries for this connection
+            for (const p of this._pending.values()) {
+              if (p.browserId === oldId) p.browserId = newId;
+            }
+            if (wasActive) {
+              this._activeBrowserId = newId;
+            }
+            if (existing && existing.conn !== conn) {
+              try {
+                existing.conn.close(1000, 'Replaced by newer extension connection');
+              } catch {
+                // ignore
+              }
+            }
+          }
         }
         conn.send({ type: 'hello_ack', serverPid: process.pid });
         return;
@@ -409,24 +574,40 @@ export class BridgeHub extends EventEmitter {
       }
 
       if (msg.id !== undefined && this._pending.has(msg.id)) {
-        const entry = this._pending.get(msg.id);
+        const pending = this._pending.get(msg.id);
         this._pending.delete(msg.id);
-        clearTimeout(entry.timer);
+        clearTimeout(pending.timer);
         if (msg.error) {
-          entry.reject(new Error(typeof msg.error === 'string' ? msg.error : msg.error.message || 'Extension error'));
+          pending.reject(new Error(typeof msg.error === 'string' ? msg.error : msg.error.message || 'Extension error'));
         } else {
-          entry.resolve(msg.result);
+          pending.resolve(msg.result);
         }
       }
     });
 
     conn.on('close', () => {
-      if (this._extensionConn === conn) {
-        this._extensionConn = null;
-        this._rejectAllPending('Chrome extension disconnected during command execution');
+      const current = this._extensionConns.get(entry.browserId);
+      if (current?.conn !== conn) return;
+      this._extensionConns.delete(entry.browserId);
+      this._rejectPendingForBrowser(entry.browserId, 'Chrome extension disconnected during command execution');
+      if (this._activeBrowserId === entry.browserId) {
+        this._activeBrowserId = null;
+        this._getActiveEntry();
+      }
+      if (!this.isExtensionConnected) {
         this.emit('extension:disconnected');
       }
     });
+  }
+
+  _rejectPendingForBrowser(browserId, reason) {
+    for (const [id, entry] of this._pending.entries()) {
+      if (entry.browserId === browserId) {
+        clearTimeout(entry.timer);
+        entry.reject(new Error(reason));
+        this._pending.delete(id);
+      }
+    }
   }
 
   _rejectAllPending(reason) {
@@ -455,9 +636,11 @@ export class BridgeHub extends EventEmitter {
   }
 
   async callExtension(method, params = {}, { timeoutMs, waitForExtensionMs = 1500 } = {}) {
-    if (!this.isExtensionConnected) {
+    let activeEntry = this._getActiveEntry();
+    if (!activeEntry) {
       const connected = await this.waitForExtension(waitForExtensionMs);
-      if (!connected) {
+      activeEntry = connected ? this._getActiveEntry() : null;
+      if (!activeEntry) {
         throw new Error(
           'Antigravity in Chrome extension is not connected. Open Chrome with the Antigravity extension enabled (or click Reconnect in the Antigravity Side Panel).',
         );
@@ -466,6 +649,7 @@ export class BridgeHub extends EventEmitter {
 
     const id = `req_${this._nextReqId++}`;
     const effectiveTimeout = timeoutMs ?? this.defaultTimeoutMs;
+    const browserId = activeEntry.browserId;
 
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -474,9 +658,9 @@ export class BridgeHub extends EventEmitter {
       }, effectiveTimeout);
       if (this.unrefTimers) timer.unref();
 
-      this._pending.set(id, { resolve, reject, timer });
+      this._pending.set(id, { resolve, reject, timer, browserId });
       try {
-        this._extensionConn.send({ id, type: 'command', method, params });
+        activeEntry.conn.send({ id, type: 'command', method, params });
       } catch (err) {
         clearTimeout(timer);
         this._pending.delete(id);
@@ -500,16 +684,17 @@ export class BridgeHub extends EventEmitter {
     }
     this._pendingAuthConns.clear();
 
-    if (this._extensionConn) {
-      const sock = this._extensionConn.socket;
+    for (const entry of this._extensionConns.values()) {
+      const sock = entry.conn.socket;
       try {
-        this._extensionConn.close(1001, 'Server shutting down');
+        entry.conn.close(1001, 'Server shutting down');
       } catch {
         // ignore
       }
       sock?.destroy();
-      this._extensionConn = null;
     }
+    this._extensionConns.clear();
+    this._activeBrowserId = null;
 
     if (this._tcpServer) {
       this._tcpServer.closeAllConnections?.();
@@ -535,7 +720,7 @@ export class BridgeHub extends EventEmitter {
         // ignore
       }
     }
-    if (this.ipcSocketPath && ownsSharedFiles) {
+    if (this.ipcSocketPath && ownsSharedFiles && !isNamedPipePath(this.ipcSocketPath)) {
       try {
         fs.unlinkSync(this.ipcSocketPath);
       } catch {

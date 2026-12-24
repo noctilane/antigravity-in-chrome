@@ -1,6 +1,8 @@
 import readline from 'node:readline';
 
 import { MCP_SERVER_INFO, SUPPORTED_MCP_VERSIONS } from '../shared/constants.mjs';
+import { ImageCache } from './image-cache.mjs';
+import { PlanState } from './plan-state.mjs';
 import { executeMcpTool, TOOL_DEFINITIONS } from './tools.mjs';
 
 const SERVER_INSTRUCTIONS = [
@@ -11,10 +13,12 @@ const SERVER_INSTRUCTIONS = [
 ].join('\n');
 
 export class McpServer {
-  constructor({ bridgeClient, input = process.stdin, output = process.stdout } = {}) {
+  constructor({ bridgeClient, input = process.stdin, output = process.stdout, imageCache, planState } = {}) {
     this.bridgeClient = bridgeClient;
     this.input = input;
     this.output = output;
+    this.imageCache = imageCache ?? new ImageCache();
+    this.planState = planState ?? new PlanState();
     this._rl = null;
     this._toolMap = new Map(TOOL_DEFINITIONS.map((t) => [t.name, t]));
     this._clientCapabilities = {};
@@ -149,6 +153,8 @@ export class McpServer {
         try {
           const content = await executeMcpTool(this.bridgeClient, toolName, params?.arguments || {}, {
             getClientRoots: () => this.getClientRoots(),
+            imageCache: this.imageCache,
+            planState: this.planState,
           });
           return { content, isError: false };
         } catch (toolErr) {
@@ -179,6 +185,7 @@ export class McpServer {
       this._rl.close();
       this._rl = null;
     }
+    this.imageCache?.clear();
     if (this.bridgeClient) {
       await this.bridgeClient.close();
     }

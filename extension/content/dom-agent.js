@@ -48,7 +48,7 @@
     // Per-call caches (styles can change between calls, so never reuse them across calls).
     let visibilityMemo = null;
     let renderedMemo = null;
-    let labelForMap = null;
+    let labelForMaps = null;
 
     function withCallCache(fn) {
       return (...args) => {
@@ -56,13 +56,13 @@
         if (outer) return fn(...args); // nested public call: reuse the active cache
         visibilityMemo = new WeakMap();
         renderedMemo = new WeakMap();
-        labelForMap = null;
+        labelForMaps = new WeakMap();
         try {
           return fn(...args);
         } finally {
           visibilityMemo = null;
           renderedMemo = null;
-          labelForMap = null;
+          labelForMaps = null;
         }
       };
     }
@@ -92,6 +92,125 @@
       return (el.tagName || '').toLowerCase();
     }
 
+    function isFileInput(el) {
+      return Boolean(
+        el &&
+          el.nodeType === 1 &&
+          getTag(el) === 'input' &&
+          (el.getAttribute?.('type') || el.type || '').toLowerCase() === 'file',
+      );
+    }
+
+    function getParentElementOrHost(el) {
+      if (!el) return null;
+      if (el.parentElement) return el.parentElement;
+      const parentNode = el.parentNode;
+      if (parentNode && parentNode.nodeType === 11 && parentNode.host) {
+        return parentNode.host;
+      }
+      return null;
+    }
+
+    function getRootOf(el) {
+      if (typeof el?.getRootNode === 'function') return el.getRootNode();
+      let cur = el;
+      while (cur) {
+        if (cur.nodeType === 11 || cur.nodeType === 9) return cur;
+        cur = cur.parentNode || cur.parentElement;
+      }
+      return doc;
+    }
+
+    function isOverlayElement(el) {
+      let cur = el;
+      while (cur && cur.nodeType === 1) {
+        if (cur.id === '__antigravity-chrome-overlay') return true;
+        cur = getParentElementOrHost(cur);
+      }
+      return false;
+    }
+
+    function deepElementFromPoint(x, y) {
+      let el = null;
+      if (typeof doc.elementsFromPoint === 'function') {
+        const list = doc.elementsFromPoint(x, y) || [];
+        el = list.find((candidate) => candidate && !isOverlayElement(candidate)) || null;
+      } else if (typeof doc.elementFromPoint === 'function') {
+        el = doc.elementFromPoint(x, y) || null;
+        if (el && isOverlayElement(el)) return null;
+      }
+      const seen = new Set();
+      while (el && !seen.has(el)) {
+        seen.add(el);
+        const sr = el.shadowRoot;
+        if (!sr || typeof sr.elementFromPoint !== 'function') break;
+        const inner = sr.elementFromPoint(x, y);
+        if (!inner || inner === el || isOverlayElement(inner)) break;
+        el = inner;
+      }
+      return el;
+    }
+
+    function collectElementsDeep(root) {
+      const out = [];
+      if (!root) return out;
+      const stack = [];
+      const pushChildren = (node) => {
+        if (!node) return;
+        const sr = node.shadowRoot;
+        if (sr && sr.children) {
+          for (let i = sr.children.length - 1; i >= 0; i--) stack.push(sr.children[i]);
+        }
+        const kids = node.children || [];
+        for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+      };
+      if (root.nodeType === 9 || (!root.tagName && (root.documentElement || root.body))) {
+        const start = root.documentElement || root.body;
+        if (start) stack.push(start);
+      } else {
+        pushChildren(root);
+      }
+      while (stack.length > 0) {
+        const el = stack.pop();
+        if (!el || el.nodeType !== 1) continue;
+        if (el.id === '__antigravity-chrome-overlay') continue;
+        out.push(el);
+        pushChildren(el);
+      }
+      return out;
+    }
+
+    function queryAllDeep(root, selector) {
+      const seen = new Set();
+      const out = [];
+      if (!root || !selector) return out;
+      const addMatches = (scope) => {
+        if (!scope || typeof scope.querySelectorAll !== 'function') return;
+        for (const el of scope.querySelectorAll(selector) || []) {
+          if (!el || seen.has(el) || el.id === '__antigravity-chrome-overlay') continue;
+          seen.add(el);
+          out.push(el);
+        }
+      };
+      addMatches(root);
+      if (root.shadowRoot) addMatches(root.shadowRoot);
+      for (const el of collectElementsDeep(root)) {
+        if (el.shadowRoot) addMatches(el.shadowRoot);
+      }
+      return out;
+    }
+
+    function isContainsDeep(container, node) {
+      if (!container || !node) return false;
+      if (container === node) return true;
+      let cur = node;
+      while (cur) {
+        if (cur === container) return true;
+        cur = getParentElementOrHost(cur);
+      }
+      return false;
+    }
+
     function isVisible(el) {
       if (!el || el.nodeType !== 1) return false;
       if (visibilityMemo) {
@@ -105,16 +224,16 @@
     }
 
     /**
-     * Visible *including ancestors*. An element's own computed style does not reveal a
-     * display:none / hidden / aria-hidden ancestor (closed menus, modals), whose descendants
-     * have a zero rect: clicking their reported center would hit the page's top-left corner.
-     * Memoized per call, so each element is still styled once.
+     * Visible *including ancestors* (piercing open Shadow DOM host boundaries). An element's own
+     * computed style does not reveal a display:none / hidden / aria-hidden ancestor (closed menus,
+     * modals), whose descendants have a zero rect: clicking their reported center would hit the
+     * page's top-left corner. Memoized per call, so each element is still styled once.
      */
     function isRendered(el) {
       if (!el || el.nodeType !== 1) return true; // reached the document
       const cached = renderedMemo?.get(el);
       if (cached !== undefined) return cached;
-      const parent = el.parentElement;
+      const parent = getParentElementOrHost(el);
       const result = isVisible(el) && (parent ? isRendered(parent) : true);
       renderedMemo?.set(el, result);
       return result;
@@ -155,6 +274,7 @@
         if (type === 'search') return 'searchbox';
         if (type === 'range') return 'slider';
         if (type === 'number') return 'spinbutton';
+        if (type === 'file') return 'file';
         if (type === 'hidden') return 'hidden';
         return 'textbox';
       }
@@ -182,27 +302,33 @@
     const NAME_TEXT_BUDGET = 200;
 
     function collectVisibleText(el, state) {
-      for (const node of el.childNodes || []) {
-        if (state.len > NAME_TEXT_BUDGET) return;
-        if (node.nodeType === 3) {
-          const piece = String(node.nodeValue || '').replace(/\s+/g, ' ').trim();
-          if (piece) {
-            state.parts.push(piece);
-            state.len += piece.length + 1;
-          }
-        } else if (node.nodeType === 1 && !SKIP_TAGS.has(getTag(node)) && isVisible(node)) {
-          if (getTag(node) === 'img') {
-            const alt = String(node.getAttribute?.('alt') || node.getAttribute?.('title') || '')
-              .replace(/\s+/g, ' ')
-              .trim();
-            if (alt) {
-              state.parts.push(alt);
-              state.len += alt.length + 1;
+      const walkNodes = (nodes) => {
+        for (const node of nodes || []) {
+          if (state.len > NAME_TEXT_BUDGET) return;
+          if (node.nodeType === 3) {
+            const piece = String(node.nodeValue || '').replace(/\s+/g, ' ').trim();
+            if (piece) {
+              state.parts.push(piece);
+              state.len += piece.length + 1;
             }
-          } else {
-            collectVisibleText(node, state);
+          } else if (node.nodeType === 1 && !SKIP_TAGS.has(getTag(node)) && isVisible(node)) {
+            if (getTag(node) === 'img') {
+              const alt = String(node.getAttribute?.('alt') || node.getAttribute?.('title') || '')
+                .replace(/\s+/g, ' ')
+                .trim();
+              if (alt) {
+                state.parts.push(alt);
+                state.len += alt.length + 1;
+              }
+            } else {
+              collectVisibleText(node, state);
+            }
           }
         }
+      };
+      walkNodes(el.childNodes);
+      if (el.shadowRoot && state.len <= NAME_TEXT_BUDGET) {
+        walkNodes(el.shadowRoot.childNodes);
       }
     }
 
@@ -212,22 +338,31 @@
       return normalizeText(state.parts.join(' '));
     }
 
-    function labelFor(id) {
-      if (!doc.querySelectorAll) return null;
-      if (!labelForMap) {
-        labelForMap = new Map();
+    function labelForInRoot(id, root) {
+      if (!root || !root.querySelectorAll) return null;
+      let map = labelForMaps?.get(root);
+      if (!map) {
+        map = new Map();
         try {
-          for (const label of doc.querySelectorAll('label[for]')) {
+          for (const label of root.querySelectorAll('label[for]')) {
             const key = label.getAttribute?.('for');
-            if (key && !labelForMap.has(key)) labelForMap.set(key, label);
+            if (key && !map.has(key)) map.set(key, label);
           }
+          labelForMaps?.set(root, map);
         } catch {
-          labelForMap = null;
+          map = null;
         }
       }
-      if (labelForMap) return labelForMap.get(id) ?? null;
+      if (map) return map.get(id) ?? null;
       const escaped = id.replace(/"/g, '\\"');
-      return doc.querySelector?.(`label[for="${escaped}"]`) ?? null;
+      return root.querySelector?.(`label[for="${escaped}"]`) ?? null;
+    }
+
+    function labelFor(id, root = doc) {
+      const scoped = labelForInRoot(id, root);
+      if (scoped) return scoped;
+      if (root !== doc) return labelForInRoot(id, doc);
+      return null;
     }
 
     function getExplicitLabel(el) {
@@ -235,10 +370,16 @@
       if (ariaLabel) return normalizeText(ariaLabel);
 
       const labelledBy = el.getAttribute?.('aria-labelledby');
-      if (labelledBy && doc.getElementById) {
+      if (labelledBy) {
+        const root = getRootOf(el);
         const parts = labelledBy
           .split(/\s+/)
-          .map((id) => doc.getElementById(id)?.textContent || '')
+          .map((id) => {
+            const target =
+              (root && root !== doc && typeof root.getElementById === 'function' ? root.getElementById(id) : null) ||
+              (typeof doc.getElementById === 'function' ? doc.getElementById(id) : null);
+            return target?.textContent || '';
+          })
           .filter(Boolean);
         if (parts.length) return normalizeText(parts.join(' '));
       }
@@ -251,7 +392,7 @@
 
       const id = el.id || el.getAttribute?.('id');
       if (id) {
-        const assocLabel = labelFor(id);
+        const assocLabel = labelFor(id, getRootOf(el));
         if (assocLabel) return visibleTextOf(assocLabel);
       }
 
@@ -309,13 +450,35 @@
 
     function hasInteractiveOrHeadingDescendant(el, maxDepth = 4) {
       if (maxDepth <= 0) return false;
-      for (const ch of el.children || []) {
-        const t = getTag(ch);
-        if (SKIP_TAGS.has(t) || !isVisible(ch)) continue;
-        const r = inferRole(ch);
-        if (isInteractive(ch, r) || /^h[1-6]$/.test(t)) return true;
-        if (hasInteractiveOrHeadingDescendant(ch, maxDepth - 1)) return true;
-      }
+      const checkChildren = (children) => {
+        for (const ch of children || []) {
+          const t = getTag(ch);
+          if (SKIP_TAGS.has(t) || !isVisible(ch)) continue;
+          const r = inferRole(ch);
+          if (isInteractive(ch, r) || /^h[1-6]$/.test(t)) return true;
+          if (hasInteractiveOrHeadingDescendant(ch, maxDepth - 1)) return true;
+        }
+        return false;
+      };
+      if (checkChildren(el.children)) return true;
+      if (el.shadowRoot && checkChildren(el.shadowRoot.children)) return true;
+      return false;
+    }
+
+    function hasInteractiveDescendant(el, maxDepth = 4) {
+      if (maxDepth <= 0) return false;
+      const checkChildren = (children) => {
+        for (const ch of children || []) {
+          const t = getTag(ch);
+          if (SKIP_TAGS.has(t) || !isVisible(ch)) continue;
+          const r = inferRole(ch);
+          if (isInteractive(ch, r)) return true;
+          if (hasInteractiveDescendant(ch, maxDepth - 1)) return true;
+        }
+        return false;
+      };
+      if (checkChildren(el.children)) return true;
+      if (el.shadowRoot && checkChildren(el.shadowRoot.children)) return true;
       return false;
     }
 
@@ -347,6 +510,7 @@
       let totalChars = 0;
       let truncated = false;
       let depthLimited = false;
+      const visitedFileInputs = new Set();
 
       // `depth` limits nesting of *emitted* nodes. Layout wrappers (div soup in SPAs) do not
       // count, otherwise ordinary apps exceed the limit before reaching any content.
@@ -411,6 +575,11 @@
             parts.push(role);
             if (name) parts.push(`"${name}"`);
             if (/^h[1-6]$/.test(tag)) parts.push(`[level=${tag[1]}]`);
+            if (role === 'file') {
+              parts.push('type="file"');
+              if (!isRendered(el)) parts.push('hidden');
+              visitedFileInputs.add(el);
+            }
             if (include_href && compactHref) {
               parts.push(`href="${compactHref}"`);
             }
@@ -442,15 +611,51 @@
           (interactive && nextIndent !== indent && (LEAF_CONTROL_TAGS.has(tag) || LEAF_CONTROL_ROLES.has(role)));
 
         // Leaf interactive elements like buttons/links don't need redundant child text lines unless containing controls
-        for (const child of el.children || []) {
-          if (interactive && !isInteractive(child, inferRole(child)) && (child.children?.length ?? 0) === 0) {
-            continue;
+        const visitChildList = (children) => {
+          for (const child of children || []) {
+            if (interactive && !isInteractive(child, inferRole(child)) && (child.children?.length ?? 0) === 0 && !child.shadowRoot) {
+              continue;
+            }
+            visit(child, domDepth + 1, nextIndent, childrenInsideLeaf);
           }
-          visit(child, domDepth + 1, nextIndent, childrenInsideLeaf);
+        };
+        visitChildList(el.children);
+        if (el.shadowRoot) {
+          visitChildList(el.shadowRoot.children);
         }
       }
 
       visit(root, 0, 0);
+
+      // Targeted pass for hidden/unvisited <input type="file"> elements (capped to avoid noise).
+      if (!truncated) {
+        const MAX_EXTRA_FILE_INPUTS = 20;
+        let extraCount = 0;
+        const allFileInputs = queryAllDeep(root, 'input[type="file"]');
+        if (isFileInput(root) && !allFileInputs.includes(root)) {
+          allFileInputs.unshift(root);
+        }
+        for (const input of allFileInputs) {
+          if (extraCount >= MAX_EXTRA_FILE_INPUTS) break;
+          if (visitedFileInputs.has(input)) continue;
+          const name = getAccessibleName(input);
+          const parts = [`[${assignRef(input)}]`, 'file'];
+          if (name) parts.push(`"${name}"`);
+          parts.push('type="file"');
+          if (!isRendered(input)) parts.push('hidden');
+          if (input.disabled) parts.push('disabled');
+          const line = parts.join(' ');
+          if (totalChars + line.length + 1 > max_chars) {
+            lines.push('... [truncated due to max_chars; pass ref_id or filter="interactive"]');
+            truncated = true;
+            break;
+          }
+          lines.push(line);
+          totalChars += line.length + 1;
+          extraCount++;
+        }
+      }
+
       if (depthLimited && !truncated) {
         lines.push(`... [deeper elements omitted at depth ${depth}; pass ref_id of a container or a larger depth]`);
       }
@@ -472,7 +677,7 @@
 
       const cssMatches = new Set();
       try {
-        for (const el of doc.querySelectorAll(q)) {
+        for (const el of queryAllDeep(doc, q)) {
           cssMatches.add(el);
         }
       } catch {
@@ -480,11 +685,12 @@
       }
 
       const scored = [];
-      const allEls = doc.querySelectorAll ? doc.querySelectorAll('*') : [];
+      const allEls = collectElementsDeep(doc);
       for (const el of allEls) {
         const tag = getTag(el);
         if (tag === 'html' || tag === 'body') continue;
-        if (SKIP_TAGS.has(tag) || el.id === '__antigravity-chrome-overlay' || !isRendered(el)) continue;
+        const fileInput = isFileInput(el);
+        if (SKIP_TAGS.has(tag) || el.id === '__antigravity-chrome-overlay' || (!fileInput && !isRendered(el))) continue;
 
         const role = inferRole(el);
         if (role === 'hidden') continue;
@@ -512,10 +718,10 @@
       // a more specific matched descendant, preventing 5-8x response bloat.
       const ancestorOfMatch = new Set();
       for (const item of scored) {
-        let cur = item.el.parentElement;
+        let cur = getParentElementOrHost(item.el);
         while (cur && cur.nodeType === 1) {
           ancestorOfMatch.add(cur);
-          cur = cur.parentElement;
+          cur = getParentElementOrHost(cur);
         }
       }
       const deduped = scored.filter(
@@ -573,6 +779,11 @@
 
         for (const child of node.childNodes || []) {
           walk(child);
+        }
+        if (node.shadowRoot) {
+          for (const child of node.shadowRoot.childNodes || []) {
+            walk(child);
+          }
         }
         // Remove empty heading/list markers if no visible text was emitted inside
         if ((isHeading || tag === 'li') && !blocks.slice(contentStart).some((s) => s.trim())) {
@@ -713,16 +924,93 @@
       }
       if (Array.isArray(coordinate) && coordinate.length === 2) {
         const [x, y] = coordinate;
-        const el = doc.elementFromPoint ? doc.elementFromPoint(x, y) : null;
+        const el = deepElementFromPoint(x, y);
         return { el, x, y, rect: el ? getRect(el) : null };
       }
       return { el: doc.activeElement || doc.body, x: 0, y: 0, rect: null };
     }
 
+    function describeElement(el) {
+      if (!el || el.nodeType !== 1) return null;
+      const tag = getTag(el);
+      const id = el.id || el.getAttribute?.('id') || '';
+      const role = inferRole(el);
+      const rawClass = typeof el.className === 'string' ? el.className : el.getAttribute?.('class') || '';
+      const className = normalizeText(rawClass, 60);
+      const win = doc.defaultView || globalScope;
+      const style = typeof win.getComputedStyle === 'function' ? win.getComputedStyle(el) : null;
+      const position = style?.position || '';
+      const text = normalizeText(el.textContent || '', 60);
+      const desc = { tag };
+      if (id) desc.id = id;
+      if (role && role !== tag) desc.role = role;
+      if (className) desc.className = className;
+      if (position === 'fixed' || position === 'sticky') desc.position = position;
+      if (text) desc.text = text;
+      return desc;
+    }
+
+    function hitTestPoint({ x, y, ref } = {}) {
+      if (typeof doc.elementsFromPoint !== 'function' && typeof doc.elementFromPoint !== 'function') {
+        return { warnings: [] };
+      }
+      const warnings = [];
+      const topEl = deepElementFromPoint(x, y);
+      const topTag = topEl ? getTag(topEl) : '';
+      const isEmptyBackground = !topEl || topTag === 'html' || topTag === 'body';
+
+      if (isEmptyBackground) {
+        warnings.push({
+          code: 'empty_background',
+          message: `Point (${x}, ${y}) hits empty page background (${topTag || 'none'}) rather than an interactive element.`,
+          ...(topEl ? { topElement: describeElement(topEl) } : {}),
+        });
+      } else {
+        if (ref) {
+          const expectedEl = resolveRef(ref);
+          if (expectedEl && topEl !== expectedEl && !isContainsDeep(expectedEl, topEl)) {
+            const topDesc = describeElement(topEl);
+            const label = [topDesc.tag, topDesc.id ? `#${topDesc.id}` : '', topDesc.position ? `[${topDesc.position}]` : '']
+              .filter(Boolean)
+              .join('');
+            warnings.push({
+              code: 'occluded',
+              message: `Target ${ref} at (${x}, ${y}) is occluded by ${label}.`,
+              topElement: topDesc,
+            });
+          }
+        }
+
+        if (topTag === 'label') {
+          const forId = topEl.getAttribute?.('for');
+          const root = getRootOf(topEl);
+          const hasForTarget = Boolean(
+            forId &&
+              ((root && root !== doc && typeof root.getElementById === 'function' && root.getElementById(forId)) ||
+                (typeof doc.getElementById === 'function' && doc.getElementById(forId))),
+          );
+          if (!hasForTarget && !hasInteractiveDescendant(topEl)) {
+            warnings.push({
+              code: 'inactive_label',
+              message: `Point (${x}, ${y}) hits a <label> with no valid "for" target or interactive descendant.`,
+              topElement: describeElement(topEl),
+            });
+          }
+        }
+      }
+
+      return { warnings };
+    }
+
     /** Serializable variant for the service worker (DOM nodes cannot cross executeScript). */
     function locatePoint(params) {
       const { el, x, y, rect } = locateTarget(params);
-      return { found: Boolean(el), x, y, rect };
+      const result = { found: Boolean(el), x, y, rect };
+      if (params?.ref && el) {
+        const { warnings } = hitTestPoint({ x, y, ref: params.ref });
+        if (warnings.length > 0) result.warnings = warnings;
+      }
+      return result;
     }
 
     function syntheticDomAction(params) {
@@ -785,46 +1073,126 @@
       throw new Error(`Action "${action}" requires chrome.debugger (close DevTools on this tab and retry)`);
     }
 
-    function uploadFile({ ref, coordinate, fileName, mimeType, base64Data }) {
+    function findFileInput(el) {
+      if (!el) return null;
+      if (isFileInput(el)) return el;
+      const matches = queryAllDeep(el, 'input[type="file"]');
+      return matches[0] || null;
+    }
+
+    function prepareFileTarget({ ref, coordinate, marker } = {}) {
+      const target = locateTarget({ ref, coordinate });
+      const el = target.el;
+      if (!el) return { found: false, isFileInput: false };
+      const fileInput = findFileInput(el);
+      if (!fileInput) return { found: true, isFileInput: false };
+      const token = String(marker || '').trim();
+      if (!token) throw new Error('marker is required for prepareFileTarget');
+      if (typeof fileInput.setAttribute === 'function') {
+        fileInput.setAttribute('data-agy-file-target', token);
+      } else if (fileInput.attrs) {
+        fileInput.attrs['data-agy-file-target'] = token;
+      }
+      return {
+        found: true,
+        isFileInput: true,
+        selector: `[data-agy-file-target="${token}"]`,
+      };
+    }
+
+    function clearFileTarget({ marker } = {}) {
+      const token = String(marker || '').trim();
+      const selector = token ? `[data-agy-file-target="${token}"]` : '[data-agy-file-target]';
+      let cleared = false;
+      const removeMarker = (el) => {
+        if (typeof el.removeAttribute === 'function') {
+          el.removeAttribute('data-agy-file-target');
+          cleared = true;
+        } else if (el.attrs && 'data-agy-file-target' in el.attrs) {
+          delete el.attrs['data-agy-file-target'];
+          cleared = true;
+        }
+      };
+      try {
+        for (const el of queryAllDeep(doc, selector)) {
+          removeMarker(el);
+        }
+      } catch {
+        for (const el of collectElementsDeep(doc)) {
+          const val = el.getAttribute?.('data-agy-file-target');
+          if (val !== null && val !== undefined && (!token || val === token)) {
+            removeMarker(el);
+          }
+        }
+      }
+      return { cleared };
+    }
+
+    function decodeBase64(b64) {
+      const binary = atob(b64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      return bytes;
+    }
+
+    function uploadFile({ ref, coordinate, fileName, mimeType, base64Data, files }) {
       const target = locateTarget({ ref, coordinate });
       const el = target.el;
       if (!el) throw new Error('Target element for upload_image not found');
 
-      const binary = atob(base64Data);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      const entries = Array.isArray(files)
+        ? files
+        : [{ fileName, mimeType, base64Data }];
+      if (entries.length === 0) throw new Error('No files provided for upload_image');
 
       const win = doc.defaultView || globalScope;
       const FileCtor = win.File || File;
       const DataTransferCtor = win.DataTransfer || globalScope.DataTransfer;
-      const file = new FileCtor([bytes], fileName, { type: mimeType });
+      if (!DataTransferCtor) {
+        throw new Error('DataTransfer API unavailable in target context');
+      }
 
-      const fileInput =
-        getTag(el) === 'input' && (el.type || '').toLowerCase() === 'file'
-          ? el
-          : el.querySelector?.('input[type="file"]');
-
-      if (fileInput && DataTransferCtor) {
-        const dt = new DataTransferCtor();
+      const dt = new DataTransferCtor();
+      const fileNames = [];
+      let totalSize = 0;
+      for (const item of entries) {
+        const bytes = decodeBase64(item.base64Data);
+        const file = new FileCtor([bytes], item.fileName, { type: item.mimeType });
         dt.items.add(file);
+        fileNames.push(item.fileName);
+        totalSize += bytes.length;
+      }
+
+      const primaryName = fileNames[0];
+      const fileInput = findFileInput(el);
+
+      if (fileInput) {
         fileInput.files = dt.files;
         dispatchBubblingEvent(fileInput, 'input');
         dispatchBubblingEvent(fileInput, 'change');
-        return { uploaded: true, mode: 'file-input', fileName, size: bytes.length };
+        return {
+          uploaded: true,
+          mode: 'file-input',
+          fileCount: entries.length,
+          fileName: primaryName,
+          fileNames,
+          size: totalSize,
+        };
       }
 
-      if (DataTransferCtor) {
-        const dt = new DataTransferCtor();
-        dt.items.add(file);
-        for (const evtName of ['dragenter', 'dragover', 'drop']) {
-          const evt = new (win.Event || Event)(evtName, { bubbles: true, cancelable: true });
-          Object.defineProperty(evt, 'dataTransfer', { value: dt });
-          el.dispatchEvent(evt);
-        }
-        return { uploaded: true, mode: 'dropzone', fileName, size: bytes.length };
+      for (const evtName of ['dragenter', 'dragover', 'drop']) {
+        const evt = new (win.Event || Event)(evtName, { bubbles: true, cancelable: true });
+        Object.defineProperty(evt, 'dataTransfer', { value: dt });
+        el.dispatchEvent(evt);
       }
-
-      throw new Error('DataTransfer API unavailable in target context');
+      return {
+        uploaded: true,
+        mode: 'dropzone',
+        fileCount: entries.length,
+        fileName: primaryName,
+        fileNames,
+        size: totalSize,
+      };
     }
 
     return {
@@ -834,6 +1202,9 @@
       formInput,
       locateTarget,
       locatePoint,
+      hitTestPoint,
+      prepareFileTarget,
+      clearFileTarget,
       syntheticDomAction,
       uploadFile,
       resolveRef,

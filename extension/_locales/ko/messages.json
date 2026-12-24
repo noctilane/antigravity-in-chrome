@@ -163,5 +163,29 @@
         "example": "avatar.png"
       }
     }
+  },
+  "demoRecorderHeading": {
+    "message": "데모 레코더"
+  },
+  "demoRecorderHint": {
+    "message": "연결된 탭에서 클릭·입력·메모를 녹화합니다 (Alt+클릭은 실행 없이 시연만 기록)."
+  },
+  "btnStartDemo": {
+    "message": "데모 녹화"
+  },
+  "btnStopDemo": {
+    "message": "녹화 중지"
+  },
+  "btnMicOn": {
+    "message": "마이크: 켜짐"
+  },
+  "btnMicOff": {
+    "message": "마이크: 꺼짐"
+  },
+  "demoNotePlaceholder": {
+    "message": "내레이션 또는 단계 메모 추가..."
+  },
+  "btnAddNote": {
+    "message": "메모 추가"
   }
 }

@@ -3,6 +3,8 @@ import path from 'node:path';
 
 import { isRestrictedUrl } from '../shared/constants.mjs';
 import { decodePngToRgba, encodeGif89a } from '../shared/gif-encoder.mjs';
+import { buildAuditReplayHtml, distillDemoRecipe } from './audit-viewer.mjs';
+import { runExecuteCode } from './code-mode.mjs';
 import {
   assertFileInsideRoots,
   assertWritablePathInsideRoots,
@@ -193,6 +195,7 @@ export const TOOL_DEFINITIONS = [
             'type',
             'key',
             'scroll',
+            'scroll_to',
             'wait',
             'screenshot',
             'zoom',
@@ -224,6 +227,12 @@ export const TOOL_DEFINITIONS = [
           type: 'string',
           description: 'Optional modifier keys held during click/key (e.g., "shift", "cmd", "ctrl+alt").',
         },
+        repeat: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 100,
+          description: 'Number of times to repeat a key press when action="key" (1-100, default 1).',
+        },
         scroll_direction: {
           type: 'string',
           enum: ['up', 'down', 'left', 'right'],
@@ -240,6 +249,14 @@ export const TOOL_DEFINITIONS = [
         quality: {
           type: 'number',
           description: 'JPEG quality 10-100 for screenshot/zoom when format="jpeg" (default 78).',
+        },
+        save_to_disk: {
+          type: 'boolean',
+          description: 'If true, saves screenshot/zoom image to disk inside the project directory and returns savedPath.',
+        },
+        outputPath: {
+          type: 'string',
+          description: 'Optional destination file path (.png/.jpg/.jpeg) when save_to_disk is true.',
         },
         duration: {
           type: 'number',
@@ -332,15 +349,24 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'upload_image',
     description:
-      'Upload a local file (image, PDF, CSV, etc.) into a file input or drag-and-drop zone on the page.',
+      'Upload one or more local files (image, PDF, CSV, etc.) or a cached screenshot (by imageId) into a file input or drag-and-drop zone on the page.',
     inputSchema: {
       type: 'object',
-      required: ['tabId', 'filePath'],
+      required: ['tabId'],
       properties: {
         tabId: { type: 'number', description: 'Target Chrome tabId.' },
         filePath: {
           type: 'string',
-          description: 'Path to the local file to upload. Must be inside the project (workspace) directory.',
+          description: 'Path to a single local file to upload. Must be inside the project (workspace) directory.',
+        },
+        paths: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Paths to multiple local files to upload. Every path must be inside the project (workspace) directory.',
+        },
+        imageId: {
+          type: 'string',
+          description: 'Cached screenshot imageId returned by computer(screenshot/zoom) to re-upload.',
         },
         ref: { type: 'string', description: 'Target <input type="file"> or dropzone ref ID.' },
         coordinate: {
@@ -390,6 +416,262 @@ export const TOOL_DEFINITIONS = [
         name: {
           type: 'string',
           description: 'Optional shortcut name filter to retrieve a specific workflow prompt.',
+        },
+      },
+    },
+  },
+  {
+    name: 'shortcuts_execute',
+    description: 'Look up and execute/retrieve a saved user workflow shortcut by name.',
+    inputSchema: {
+      type: 'object',
+      required: ['name'],
+      properties: {
+        name: {
+          type: 'string',
+          description: 'Name of the saved shortcut to execute/retrieve.',
+        },
+        tabId: {
+          type: 'number',
+          description: 'Optional target Chrome tabId associated with the shortcut.',
+        },
+      },
+    },
+  },
+  {
+    name: 'set_tab_focus',
+    description: 'Activate a managed Chrome tab and optionally bring its browser window to the foreground.',
+    inputSchema: {
+      type: 'object',
+      required: ['tabId'],
+      properties: {
+        tabId: { type: 'number', description: 'Target Chrome tabId.' },
+        focus_window: {
+          type: 'boolean',
+          description: 'If true, also focus the browser window containing the tab (default false).',
+        },
+      },
+    },
+  },
+  {
+    name: 'update_plan',
+    description: 'Update the lightweight per-session task plan state tracked by the MCP server.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Optional plan title.' },
+        steps: {
+          type: 'array',
+          description: 'Plan steps as strings or { id, title, status } objects.',
+          items: {
+            oneOf: [
+              { type: 'string' },
+              {
+                type: 'object',
+                required: ['title'],
+                properties: {
+                  id: { type: 'string' },
+                  title: { type: 'string' },
+                  status: {
+                    type: 'string',
+                    enum: ['pending', 'in_progress', 'completed', 'blocked', 'skipped'],
+                  },
+                },
+              },
+            ],
+          },
+        },
+        currentStep: {
+          oneOf: [{ type: 'string' }, { type: 'number' }, { type: 'null' }],
+          description: 'Optional current step ID, title, or index.',
+        },
+        notes: { type: 'string', description: 'Optional progress or context notes.' },
+      },
+    },
+  },
+  {
+    name: 'debug',
+    description:
+      'Read the detailed extension diagnostic event stream (tool calls, CDP commands & durations, dispatched input events, hit-test checks, and bridge port events) omitted from regular tool responses.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: {
+          type: 'number',
+          description: 'Maximum recent matching events to return (default 100, max 1000).',
+        },
+        kind: {
+          type: 'string',
+          enum: ['tool', 'cdp', 'input', 'hit', 'port'],
+          description: 'Optional event category filter.',
+        },
+        filter: {
+          type: 'string',
+          description: 'Optional regex (or fallback substring) matched against each event.',
+        },
+        tabId: { type: 'number', description: 'Optional Chrome tabId filter.' },
+        since_ms: {
+          type: 'number',
+          description: 'Only include events from the last N milliseconds.',
+        },
+        clear: {
+          type: 'boolean',
+          description: 'Clear the debug buffer after reading (default false).',
+        },
+      },
+    },
+  },
+  {
+    name: 'debug_timings',
+    description: 'Read recent extension command timings, activity log entries, and runtime/CDP status.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: { type: 'number', description: 'Optional Chrome tabId filter.' },
+        limit: { type: 'number', description: 'Maximum timing entries to return.' },
+      },
+    },
+  },
+  {
+    name: 'get_config',
+    description:
+      'Read browser-automation runtime settings (default config, per-tab overrides, effective tab config, and the catalog of recognized settings such as humanize, humanize_speed, humanize_seed, and audit_mode).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: {
+          type: 'number',
+          description: 'Optional managed Chrome tabId to inspect its effective merged config.',
+        },
+      },
+    },
+  },
+  {
+    name: 'set_config',
+    description:
+      'Update a browser-automation setting globally or for a single tab (e.g. humanize=true, humanize_speed="natural", audit_mode="audit"). Pass value=null to reset/clear an override.',
+    inputSchema: {
+      type: 'object',
+      required: ['key', 'value'],
+      properties: {
+        key: {
+          type: 'string',
+          enum: ['humanize', 'humanize_speed', 'humanize_seed', 'audit_mode'],
+          description: 'Setting key from get_config.',
+        },
+        value: {
+          oneOf: [{ type: 'boolean' }, { type: 'number' }, { type: 'string' }, { type: 'null' }],
+          description: 'New setting value, or null to clear/reset.',
+        },
+        tabId: {
+          type: 'number',
+          description: 'Optional managed Chrome tabId to scope the override to one tab only.',
+        },
+      },
+    },
+  },
+  {
+    name: 'switch_browser',
+    description: 'List connected browser instances or switch the active browser routed by the BridgeHub.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        browserId: {
+          type: 'string',
+          description: 'Target browserId to make active. Omit or set list_only=true to list connected browsers.',
+        },
+        list_only: {
+          type: 'boolean',
+          description: 'If true, return the list of connected browsers without switching.',
+        },
+      },
+    },
+  },
+  {
+    name: 'execute_code',
+    description:
+      'Run sandboxed async JavaScript (Code Mode) that batches multiple browser tool calls in a single round trip via `await chrome.<toolName>(args)` (alias `agy.<toolName>(args)`), `await sleep(ms)`, and `console.log(...)`. JSON tools return parsed objects; text tools (`read_page`, `get_page_text`, `read_console_messages`, `read_network_requests`) return strings; `computer` `screenshot`/`zoom` returns image metadata including `imageId`. Use `return` to return a summary value.',
+    inputSchema: {
+      type: 'object',
+      required: ['code'],
+      properties: {
+        code: {
+          type: 'string',
+          description:
+            'Async JavaScript body or expression driving `await chrome.<tool>(args)` (e.g. `const { tabs } = await chrome.tabs_context(); return tabs;`).',
+        },
+        timeoutMs: {
+          type: 'number',
+          description: 'Optional execution timeout in milliseconds (default 30000, max 90000).',
+        },
+        maxToolCalls: {
+          type: 'number',
+          description: 'Optional cap on tool calls made by this script (default 100, max 250).',
+        },
+      },
+    },
+  },
+  {
+    name: 'audit_replay',
+    description:
+      'Inspect, export, or clear the session audit timeline recorded when `audit_mode` is set to `"audit"` via `set_config`. Export writes a standalone interactive `.html` replay viewer (or `.json` bundle) inside the workspace directory.',
+    inputSchema: {
+      type: 'object',
+      required: ['action'],
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['status', 'get', 'export', 'clear'],
+          description: '"status" for summary counts, "get" for JSON timeline, "export" to write .html/.json replay, "clear" to reset.',
+        },
+        outputPath: {
+          type: 'string',
+          description: 'Destination .html or .json path inside the project workspace when action="export".',
+        },
+      },
+    },
+  },
+  {
+    name: 'demo_recorder',
+    description:
+      'Imitation-learning recorder: capture a user demonstration across managed tabs in 4 synchronized tracks (behavior with durable selectors/Alt+Click non-firing demos, cursor trajectory, visual keyframes, and spoken/typed narration), distill a step-by-step recipe, or export the trace bundle.',
+    inputSchema: {
+      type: 'object',
+      required: ['action'],
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['start', 'stop', 'annotate', 'status', 'list', 'get', 'export', 'clear'],
+          description: 'Recorder lifecycle or retrieval command.',
+        },
+        title: {
+          type: 'string',
+          description: 'Optional human-readable title when action="start".',
+        },
+        notes: {
+          type: 'string',
+          description: 'Optional initial context note when action="start".',
+        },
+        text: {
+          type: 'string',
+          description: 'Narration or step explanation text when action="annotate".',
+        },
+        source: {
+          type: 'string',
+          enum: ['note', 'speech'],
+          description: 'Origin of annotation when action="annotate" (default "note").',
+        },
+        recordingId: {
+          type: 'string',
+          description: 'Optional recording ID for "get", "export", or "annotate" (defaults to latest).',
+        },
+        outputPath: {
+          type: 'string',
+          description: 'Destination .json or .md path inside the project workspace when action="export".',
+        },
+        includeFrames: {
+          type: 'boolean',
+          description: 'Include base64 JPEG keyframes in "get" output (default false to save tokens; frames are always kept in .json export).',
         },
       },
     },
@@ -448,7 +730,27 @@ function formatMonitorResult(name, body) {
   return lines.join('\n');
 }
 
-export async function executeMcpTool(bridgeClient, name, args = {}, { getClientRoots } = {}) {
+async function uploadBufferChunked(bridgeClient, buffer) {
+  const base64Data = buffer.toString('base64');
+  const uploadId = `up_${crypto.randomUUID()}`;
+  const total = Math.max(1, Math.ceil(base64Data.length / UPLOAD_CHUNK_CHARS));
+  for (let index = 0; index < total; index++) {
+    await bridgeClient.callExtension('upload_chunk', {
+      uploadId,
+      index,
+      total,
+      data: base64Data.slice(index * UPLOAD_CHUNK_CHARS, (index + 1) * UPLOAD_CHUNK_CHARS),
+    });
+  }
+  return uploadId;
+}
+
+export async function executeMcpTool(
+  bridgeClient,
+  name,
+  args = {},
+  { getClientRoots, imageCache, planState } = {},
+) {
   if (name === 'navigate' && !['back', 'forward', 'reload'].includes(args.url)) {
     if (isRestrictedUrl(args.url)) {
       throw new Error(`Navigation to restricted URL is blocked: ${args.url}`);
@@ -458,6 +760,118 @@ export async function executeMcpTool(bridgeClient, name, args = {}, { getClientR
     throw new Error(`Opening restricted URL is blocked: ${args.url}`);
   }
 
+  if (name === 'execute_code') {
+    const toolNames = TOOL_DEFINITIONS.map((t) => t.name).filter((n) => n !== 'execute_code');
+    const execResult = await runExecuteCode({
+      code: args.code,
+      timeoutMs: args.timeoutMs,
+      maxToolCalls: args.maxToolCalls,
+      toolNames,
+      callTool: (subTool, subArgs) =>
+        executeMcpTool(bridgeClient, subTool, subArgs, {
+          getClientRoots,
+          imageCache,
+          planState,
+        }),
+    });
+    return formatTextContent(execResult);
+  }
+
+  if (name === 'audit_replay') {
+    if (args.action === 'export') {
+      const roots = await resolveUploadRoots({ getClientRoots });
+      const defaultPath = roots.length > 0 ? path.join(roots[0], `audit-replay-${Date.now()}.html`) : '';
+      const rawTarget = args.outputPath || defaultPath;
+      const outPath = assertWritablePathInsideRoots(rawTarget, roots, {
+        extensions: ['.html', '.json'],
+        label: 'audit_replay export',
+      });
+      const auditData = await bridgeClient.callExtension('audit_replay', { action: 'export' });
+      const isJson = path.extname(outPath).toLowerCase() === '.json';
+      const body = isJson ? JSON.stringify(auditData, null, 2) : buildAuditReplayHtml(auditData);
+      writeFileNoFollow(outPath, Buffer.from(body, 'utf8'));
+      return formatTextContent({
+        exported: true,
+        format: isJson ? 'json' : 'html',
+        outputPath: outPath,
+        sessionId: auditData.sessionId,
+        actionCount: auditData.actions?.length ?? 0,
+        segmentCount: auditData.segments?.length ?? 0,
+        truncated: Boolean(auditData.truncated),
+        bytes: Buffer.byteLength(body, 'utf8'),
+      });
+    }
+    const res = await bridgeClient.callExtension('audit_replay', args);
+    return formatTextContent(res);
+  }
+
+  if (name === 'demo_recorder') {
+    if (args.action === 'export') {
+      const roots = await resolveUploadRoots({ getClientRoots });
+      const defaultPath = roots.length > 0 ? path.join(roots[0], `demo-trace-${Date.now()}.json`) : '';
+      const rawTarget = args.outputPath || defaultPath;
+      const outPath = assertWritablePathInsideRoots(rawTarget, roots, {
+        extensions: ['.json', '.md'],
+        label: 'demo_recorder export',
+      });
+      const { trace } = await bridgeClient.callExtension('demo_recorder', {
+        action: 'export',
+        recordingId: args.recordingId,
+      });
+      const recipe = distillDemoRecipe(trace);
+      const isMd = path.extname(outPath).toLowerCase() === '.md';
+      const body = isMd
+        ? `# ${trace.title || 'Recorded Demonstration'} (${trace.id})\n\n${recipe.map((s, i) => `${i + 1}. ${s}`).join('\n')}\n`
+        : JSON.stringify({ ...trace, recipe }, null, 2);
+      writeFileNoFollow(outPath, Buffer.from(body, 'utf8'));
+      return formatTextContent({
+        exported: true,
+        format: isMd ? 'markdown' : 'json',
+        outputPath: outPath,
+        recordingId: trace.id,
+        recipe,
+        counts: {
+          behavior: trace.behavior?.length ?? 0,
+          cursor: trace.cursor?.length ?? 0,
+          frames: trace.frames?.length ?? 0,
+          narration: trace.narration?.length ?? 0,
+        },
+        bytes: Buffer.byteLength(body, 'utf8'),
+      });
+    }
+
+    const res = await bridgeClient.callExtension('demo_recorder', args);
+    if ((args.action === 'stop' || args.action === 'get') && res?.trace) {
+      const recipe = distillDemoRecipe(res.trace);
+      const traceOut = args.includeFrames
+        ? { ...res.trace, recipe }
+        : {
+            ...res.trace,
+            frameCount: res.trace.frames?.length ?? 0,
+            frames: undefined,
+            recipe,
+          };
+      return formatTextContent(args.action === 'stop' ? { recording: false, trace: traceOut } : { trace: traceOut });
+    }
+    return formatTextContent(res);
+  }
+
+  if (name === 'update_plan') {
+    if (!planState) {
+      throw new Error('Plan state is not available');
+    }
+    return formatTextContent(planState.update(args));
+  }
+
+  if (name === 'switch_browser') {
+    if (args.list_only || !args.browserId) {
+      const browsers = await bridgeClient.listBrowsers();
+      return formatTextContent({ browsers });
+    }
+    const result = await bridgeClient.switchBrowser(args.browserId);
+    return formatTextContent(result);
+  }
+
   if (name === 'computer' && args.action === 'wait') {
     const secs = Math.min(30, Math.max(0, Number(args.duration ?? 1)));
     await new Promise((resolve) => setTimeout(resolve, secs * 1000));
@@ -465,30 +879,92 @@ export async function executeMcpTool(bridgeClient, name, args = {}, { getClientR
   }
 
   if (name === 'upload_image') {
-    const roots = await resolveUploadRoots({ getClientRoots });
-    const resolved = assertFileInsideRoots(args.filePath, roots);
-    const fileBuf = readFileNoFollow(resolved);
-    const ext = path.extname(resolved).toLowerCase();
-    const mimeType = MIME_BY_EXT[ext] || 'application/octet-stream';
-    const base64Data = fileBuf.toString('base64');
-    const uploadId = `up_${crypto.randomUUID()}`;
-    const total = Math.max(1, Math.ceil(base64Data.length / UPLOAD_CHUNK_CHARS));
-    for (let index = 0; index < total; index++) {
-      await bridgeClient.callExtension('upload_chunk', {
-        uploadId,
-        index,
-        total,
-        data: base64Data.slice(index * UPLOAD_CHUNK_CHARS, (index + 1) * UPLOAD_CHUNK_CHARS),
-      });
+    const hasFilePath = args.filePath !== undefined;
+    const hasPaths = args.paths !== undefined;
+    const hasImageId = args.imageId !== undefined;
+    const sourceCount = [hasFilePath, hasPaths, hasImageId].filter(Boolean).length;
+    if (sourceCount !== 1) {
+      throw new Error('Provide exactly one of filePath, paths, or imageId');
     }
-    const result = await bridgeClient.callExtension('upload_image', {
+
+    if (hasImageId) {
+      if (!imageCache) {
+        throw new Error('Image cache is not available');
+      }
+      const entry = imageCache.get(args.imageId);
+      if (!entry) {
+        throw new Error(`Screenshot imageId not found or expired: ${args.imageId}`);
+      }
+      const tempPath = imageCache.materializeTempFile(args.imageId);
+      const cdpRes = await bridgeClient.callExtension('upload_image', {
+        tabId: args.tabId,
+        ref: args.ref,
+        coordinate: args.coordinate,
+        files: [tempPath],
+      });
+      if (!(cdpRes?.uploaded === false && cdpRes?.needsFallback === true)) {
+        return formatTextContent(cdpRes);
+      }
+      const uploadId = await uploadBufferChunked(bridgeClient, entry.buffer);
+      const fallbackRes = await bridgeClient.callExtension('upload_image', {
+        tabId: args.tabId,
+        ref: args.ref,
+        coordinate: args.coordinate,
+        fileName: entry.fileName,
+        mimeType: entry.mimeType,
+        uploadId,
+      });
+      return formatTextContent(fallbackRes);
+    }
+
+    const rawPaths = hasPaths ? args.paths : [args.filePath];
+    if (!Array.isArray(rawPaths) || rawPaths.length === 0) {
+      throw new Error('paths must be a non-empty array of file paths');
+    }
+    const roots = await resolveUploadRoots({ getClientRoots });
+    // Validate every path atomically before dispatching any RPC.
+    const resolvedPaths = rawPaths.map((p) => assertFileInsideRoots(p, roots));
+
+    const cdpRes = await bridgeClient.callExtension('upload_image', {
       tabId: args.tabId,
       ref: args.ref,
       coordinate: args.coordinate,
-      fileName: path.basename(resolved),
-      mimeType,
-      uploadId,
+      files: resolvedPaths,
     });
+    if (!(cdpRes?.uploaded === false && cdpRes?.needsFallback === true)) {
+      return formatTextContent(cdpRes);
+    }
+
+    const staged = [];
+    for (const resolved of resolvedPaths) {
+      const fileBuf = readFileNoFollow(resolved);
+      const ext = path.extname(resolved).toLowerCase();
+      const mimeType = MIME_BY_EXT[ext] || 'application/octet-stream';
+      const uploadId = await uploadBufferChunked(bridgeClient, fileBuf);
+      staged.push({
+        uploadId,
+        fileName: path.basename(resolved),
+        mimeType,
+      });
+    }
+
+    const fallbackPayload =
+      staged.length === 1
+        ? {
+            tabId: args.tabId,
+            ref: args.ref,
+            coordinate: args.coordinate,
+            fileName: staged[0].fileName,
+            mimeType: staged[0].mimeType,
+            uploadId: staged[0].uploadId,
+          }
+        : {
+            tabId: args.tabId,
+            ref: args.ref,
+            coordinate: args.coordinate,
+            uploadIds: staged,
+          };
+    const result = await bridgeClient.callExtension('upload_image', fallbackPayload);
     return formatTextContent(result);
   }
 
@@ -544,16 +1020,39 @@ export async function executeMcpTool(bridgeClient, name, args = {}, { getClientR
   const result = await bridgeClient.callExtension(name, effectiveArgs);
 
   if (name === 'computer' && (args.action === 'screenshot' || args.action === 'zoom') && result?.base64Data) {
+    const mimeType = result.mimeType || 'image/png';
+    const imageBuf = Buffer.from(result.base64Data, 'base64');
+    const imageId = (imageCache ? imageCache.set(imageBuf, { mimeType }) : null) ?? undefined;
+
+    let savedPath;
+    if (args.save_to_disk) {
+      const roots = await resolveUploadRoots({ getClientRoots });
+      const ext = mimeType === 'image/jpeg' ? '.jpg' : '.png';
+      if (!args.outputPath && roots.length === 0) {
+        throw new Error(
+          'save_to_disk is disabled: no project directory is known. Open a workspace in the MCP client or set AGY_CHROME_UPLOAD_ROOTS.',
+        );
+      }
+      const targetPath = args.outputPath || path.join(roots[0], `screenshot-${imageId || Date.now()}${ext}`);
+      savedPath = assertWritablePathInsideRoots(targetPath, roots, {
+        extensions: ['.png', '.jpg', '.jpeg'],
+        label: 'computer save_to_disk',
+      });
+      writeFileNoFollow(savedPath, imageBuf);
+    }
+
     const content = [
       {
         type: 'image',
         data: result.base64Data,
-        mimeType: result.mimeType || 'image/png',
+        mimeType,
       },
       {
         type: 'text',
         text: JSON.stringify({
           tabId: args.tabId,
+          imageId,
+          savedPath,
           viewportWidth: result.viewportWidth,
           viewportHeight: result.viewportHeight,
           region: result.region,
