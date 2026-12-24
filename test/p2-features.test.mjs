@@ -86,3 +86,32 @@ test('P2-10: request_user_action sends overlay prompt, ignores mismatched tabId,
   const res3 = await p3;
   assert.equal(res3.status, 'tab_closed');
 });
+
+test('P2-11: emulate applies viewport, media, timezone, locale overrides and resets cleanly', async () => {
+  const { createExtensionRuntime } = await import('../extension/background/service-worker.js');
+  const mock = createRuntimeMock();
+  const rt = createExtensionRuntime({ chromeApi: mock.api });
+  await rt.init();
+
+  const res = await rt.dispatchCommand('emulate', {
+    tabId: 10,
+    viewport: { width: 390, height: 844, deviceScaleFactor: 2, mobile: true },
+    color_scheme: 'dark',
+    reduced_motion: 'reduce',
+    timezone: 'Asia/Seoul',
+    locale: 'ko-KR',
+  });
+  assert.equal(res.emulated, true);
+  assert.deepEqual(res.applied.viewport, { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  assert.equal(mock.cdpCalls.some((c) => c.method === 'Emulation.setDeviceMetricsOverride'), true);
+  assert.equal(mock.cdpCalls.some((c) => c.method === 'Emulation.setEmulatedMedia'), true);
+  assert.equal(mock.cdpCalls.some((c) => c.method === 'Emulation.setTimezoneOverride'), true);
+  assert.equal(mock.cdpCalls.some((c) => c.method === 'Emulation.setLocaleOverride'), true);
+
+  mock.cdpCalls.length = 0;
+  const resetRes = await rt.dispatchCommand('emulate', { tabId: 10, reset: true });
+  assert.equal(resetRes.reset, true);
+  assert.equal(mock.cdpCalls.some((c) => c.method === 'Emulation.clearDeviceMetricsOverride'), true);
+  await assert.rejects(() => rt.dispatchCommand('emulate', { tabId: 10 }), /at least one override/);
+});
+

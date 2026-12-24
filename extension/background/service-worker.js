@@ -1687,6 +1687,17 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           };
           break;
         }
+        case 'emulate':
+          result = await cdpInput.setEmulation(params.tabId, {
+            viewport: params.viewport,
+            color_scheme: params.color_scheme,
+            reduced_motion: params.reduced_motion,
+            timezone: params.timezone,
+            locale: params.locale,
+            user_agent: params.user_agent,
+            reset: Boolean(params.reset),
+          });
+          break;
         case 'upload_image': {
           const { frameId: upFrameId, innerRef: upInnerRef } = params.ref
             ? parseFrameRef(params.ref)

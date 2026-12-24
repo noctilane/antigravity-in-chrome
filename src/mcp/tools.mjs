@@ -770,6 +770,33 @@ export const TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    name: 'emulate',
+    description:
+      'Emulate viewport dimensions, mobile flag, color scheme, reduced motion, timezone, locale, or user-agent on a tab via CDP without resizing the user browser window.',
+    inputSchema: {
+      type: 'object',
+      required: ['tabId'],
+      properties: {
+        tabId: { type: 'number', description: 'Target Chrome tabId.' },
+        viewport: {
+          type: 'object',
+          properties: {
+            width: { type: 'number', description: 'Viewport width in CSS px (100-4096).' },
+            height: { type: 'number', description: 'Viewport height in CSS px (100-4096).' },
+            deviceScaleFactor: { type: 'number', description: 'Device pixel ratio (0.5-4, default 1).' },
+            mobile: { type: 'boolean', description: 'Emulate mobile viewport/touch semantics.' },
+          },
+        },
+        color_scheme: { type: 'string', enum: ['light', 'dark', 'no-preference'], description: 'Emulate prefers-color-scheme.' },
+        reduced_motion: { type: 'string', enum: ['reduce', 'no-preference'], description: 'Emulate prefers-reduced-motion.' },
+        timezone: { type: 'string', description: 'IANA timezone ID (e.g., "Asia/Seoul", "UTC").' },
+        locale: { type: 'string', description: 'BCP-47 locale tag (e.g., "ko-KR", "en-US").' },
+        user_agent: { type: 'string', description: 'Custom User-Agent header string.' },
+        reset: { type: 'boolean', description: 'Clear all active emulation overrides on this tab.' },
+      },
+    },
+  },
 ];
 
 // Compact JSON: pretty-printing costs the model 30-50% more tokens for the same data.

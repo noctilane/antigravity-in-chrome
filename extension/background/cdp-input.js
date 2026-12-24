@@ -898,6 +898,70 @@ export class CdpInputController {
       coordinateScale,
     };
   }
+
+  async setEmulation(
+    tabId,
+    { viewport, color_scheme, reduced_motion, timezone, locale, user_agent, reset = false } = {},
+  ) {
+    if (reset) {
+      await this.sendCdp(tabId, 'Emulation.clearDeviceMetricsOverride').catch(() => {});
+      await this.sendCdp(tabId, 'Emulation.setEmulatedMedia', { media: '', features: [] }).catch(() => {});
+      await this.sendCdp(tabId, 'Emulation.setTimezoneOverride', { timezoneId: '' }).catch(() => {});
+      await this.sendCdp(tabId, 'Emulation.setLocaleOverride', { locale: '' }).catch(() => {});
+      await this.sendCdp(tabId, 'Emulation.setUserAgentOverride', { userAgent: '' }).catch(() => {});
+      this.unpin(tabId);
+      return { reset: true, tabId };
+    }
+
+    const applied = {};
+    this.pin(tabId);
+    try {
+      if (viewport && typeof viewport === 'object') {
+        const width = Math.min(4096, Math.max(100, Math.round(Number(viewport.width) || 1280)));
+        const height = Math.min(4096, Math.max(100, Math.round(Number(viewport.height) || 800)));
+        const deviceScaleFactor = Math.min(4, Math.max(0.5, Number(viewport.deviceScaleFactor) || 1));
+        const mobile = Boolean(viewport.mobile);
+        await this.sendCdp(tabId, 'Emulation.setDeviceMetricsOverride', {
+          width,
+          height,
+          deviceScaleFactor,
+          mobile,
+        });
+        applied.viewport = { width, height, deviceScaleFactor, mobile };
+      }
+
+      const features = [];
+      if (color_scheme) features.push({ name: 'prefers-color-scheme', value: String(color_scheme) });
+      if (reduced_motion) features.push({ name: 'prefers-reduced-motion', value: String(reduced_motion) });
+      if (features.length > 0) {
+        await this.sendCdp(tabId, 'Emulation.setEmulatedMedia', { features });
+        if (color_scheme) applied.color_scheme = String(color_scheme);
+        if (reduced_motion) applied.reduced_motion = String(reduced_motion);
+      }
+
+      if (typeof timezone === 'string' && timezone.trim()) {
+        await this.sendCdp(tabId, 'Emulation.setTimezoneOverride', { timezoneId: timezone.trim() });
+        applied.timezone = timezone.trim();
+      }
+      if (typeof locale === 'string' && locale.trim()) {
+        await this.sendCdp(tabId, 'Emulation.setLocaleOverride', { locale: locale.trim() });
+        applied.locale = locale.trim();
+      }
+      if (typeof user_agent === 'string' && user_agent.trim()) {
+        await this.sendCdp(tabId, 'Emulation.setUserAgentOverride', { userAgent: user_agent.trim() });
+        applied.user_agent = user_agent.trim();
+      }
+    } catch (err) {
+      if (Object.keys(applied).length === 0) this.unpin(tabId);
+      throw err;
+    }
+
+    if (Object.keys(applied).length === 0) {
+      this.unpin(tabId);
+      throw new Error('emulate requires at least one override (viewport, color_scheme, reduced_motion, timezone, locale, user_agent) or reset=true');
+    }
+    return { emulated: true, tabId, applied };
+  }
 }
 
 /** Reads width/height from a base64 PNG's IHDR without decoding the image. */

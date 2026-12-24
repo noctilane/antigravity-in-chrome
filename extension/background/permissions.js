@@ -13,7 +13,7 @@ const READ_ONLY_METHODS = new Set([
   'wait_for',
 ]);
 
-const CONFIG_METHODS = new Set(['set_config', 'audit_replay', 'demo_recorder', 'downloads', 'request_user_action']);
+const CONFIG_METHODS = new Set(['set_config', 'audit_replay', 'demo_recorder', 'downloads', 'request_user_action', 'emulate']);
 
 const READ_ONLY_COMPUTER = new Set(['screenshot', 'zoom', 'wait']);
 
