@@ -17,12 +17,16 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 
 // Hook commands must be anchored to PLUGIN_ROOT via Node (never a relative cwd path, and
 // supporting both env.PLUGIN_ROOT and host-substituted "${PLUGIN_ROOT}" arg across Unix/Windows).
+// The root the host wrote into the command wins over an inherited PLUGIN_ROOT variable.
 function hookScriptPath(command) {
   const m = /^node --input-type=commonjs -e "([^"]+)" "\$\{PLUGIN_ROOT\}"$/.exec(command);
   assert.ok(m, `Hook command must use cross-platform node --input-type=commonjs -e launcher with "\${PLUGIN_ROOT}" arg: ${command}`);
   const body = m[1];
   assert.ok(!/[$%`\\!]/.test(body), `Hook command body must not contain shell-dependent chars ($ % \` \\ !): ${body}`);
-  assert.ok(body.includes('process.env.PLUGIN_ROOT||process.argv[1]'), `Hook command must read env.PLUGIN_ROOT or argv[1]: ${body}`);
+  assert.ok(
+    body.includes('a=process.argv[1],r=a&&p.isAbsolute(a)?a:process.env.PLUGIN_ROOT'),
+    `Hook command must prefer an absolute argv[1] and fall back to env.PLUGIN_ROOT: ${body}`,
+  );
   assert.ok(body.includes('isAbsolute('), `Hook command must reject relative PLUGIN_ROOT values: ${body}`);
   assert.ok(body.includes('console.error('), `Hook command must write failure diagnostics to stderr: ${body}`);
   const scriptMatch = /p\.join\(r,'scripts','hooks','([a-z-]+\.mjs)'\)/.exec(body);
@@ -538,24 +542,41 @@ test('hooks.json commands execute verbatim via OS shell using PLUGIN_ROOT (env o
     }
     fs.symlinkSync(REPO_ROOT, spacedPluginLink, process.platform === 'win32' ? 'junction' : 'dir');
 
-    // 1. Unset or relative PLUGIN_ROOT fails open ({}), logs diagnostic to stderr, and never executes decoy scripts
+    // 1. Unset or relative PLUGIN_ROOT: logs a diagnostic to stderr and never executes decoy scripts.
+    //    The confirmation guard asks (it could not check the call); the other hooks stay silent.
     for (const badRoot of [undefined, '', '.', './scripts']) {
       const { out, stderr } = await runShellCommand(
         prodCmd,
         { toolCall: { name: 'navigate', args: { url: 'https://prod.example.com' } } },
         { cwd: decoyCwd, env: { PLUGIN_ROOT: badRoot, AGY_CHROME_CONFIRM_DOMAINS: 'prod.example.com' } },
       );
-      assert.deepEqual(out, {}, `Expected fail-open {} for PLUGIN_ROOT=${String(badRoot)}`);
+      assert.equal(out.decision, 'force_ask', `Expected force_ask for PLUGIN_ROOT=${String(badRoot)}`);
+      assert.match(out.reason, /could not run/);
       assert.match(stderr, /PLUGIN_ROOT/, `Expected stderr diagnostic for PLUGIN_ROOT=${String(badRoot)}`);
-    }
 
-    // 2. Broken plugin install (missing hook script) fails open ({}) AND logs import error to stderr
+      const stopOut = await runShellCommand(
+        stopCmd,
+        { terminationReason: 'NO_TOOL_CALL', continuationActive: false },
+        { cwd: decoyCwd, env: { PLUGIN_ROOT: badRoot } },
+      );
+      assert.deepEqual(stopOut.out, {}, `Expected fail-open {} from the Stop hook for PLUGIN_ROOT=${String(badRoot)}`);
+      assert.match(stopOut.stderr, /PLUGIN_ROOT/);
+    }
+    // With no guarded domains configured the guard has nothing to protect and stays a no-op
+    const unconfigured = await runShellCommand(
+      prodCmd,
+      { toolCall: { name: 'navigate', args: { url: 'https://prod.example.com' } } },
+      { cwd: decoyCwd, env: { PLUGIN_ROOT: undefined, AGY_CHROME_CONFIRM_DOMAINS: '' } },
+    );
+    assert.deepEqual(unconfigured.out, {});
+
+    // 2. Broken plugin install (missing hook script): the guard asks AND logs the import error to stderr
     const broken = await runShellCommand(
       prodCmd,
       { toolCall: { name: 'navigate', args: { url: 'https://prod.example.com' } } },
       { cwd: decoyCwd, env: { PLUGIN_ROOT: emptyPluginRoot, AGY_CHROME_CONFIRM_DOMAINS: 'prod.example.com' } },
     );
-    assert.deepEqual(broken.out, {});
+    assert.equal(broken.out.decision, 'force_ask');
     assert.ok(broken.stderr.trim().length > 0, 'Expected stderr error message when hook module is missing');
 
     // 3. String-substitution-only host (no PLUGIN_ROOT env var, only ${PLUGIN_ROOT} substituted in command string)
@@ -567,6 +588,18 @@ test('hooks.json commands execute verbatim via OS shell using PLUGIN_ROOT (env o
     );
     assert.equal(subRes.out.decision, 'force_ask');
     assert.match(subRes.out.reason, /prod\.example\.com/);
+
+    // 3b. The substituted root wins over an inherited PLUGIN_ROOT variable: neither a directory
+    //     with look-alike scripts nor a relative value can redirect or disable the hook
+    for (const inherited of [decoyCwd, '.']) {
+      const res = await runShellCommand(
+        substitutedProdCmd,
+        { toolCall: { name: 'antigravity_in_chrome_navigate', args: { url: 'https://prod.example.com/env' } } },
+        { cwd: decoyCwd, env: { PLUGIN_ROOT: inherited, AGY_CHROME_CONFIRM_DOMAINS: 'prod.example.com' } },
+      );
+      assert.equal(res.out.decision, 'force_ask', `inherited PLUGIN_ROOT=${inherited}`);
+      assert.match(res.out.reason, /prod\.example\.com/, `inherited PLUGIN_ROOT=${inherited}`);
+    }
 
     // 4. Env-var host with spaces in PLUGIN_ROOT runs all 3 real hooks even from decoyCwd
     const prodRes = await runShellCommand(

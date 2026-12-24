@@ -108,7 +108,7 @@ npm run pairing-key
 | `AGY_CHROME_BINARY` | 자동 실행할 브라우저 실행 파일. |
 | `AGY_CHROME_PORT` | WebSocket 폴백 포트 (기본 `47321`). |
 | `AGY_CHROME_STATE_DIR` | 브리지 상태와 페어링 키 저장 위치 (기본 `~/.antigravity-in-chrome`). |
-| `AGY_CHROME_CONFIRM_DOMAINS` | `hooks.json`의 선택형 `chrome-prod-domain-guard` `PreToolUse` 훅에서 강제 확인(`force_ask`)을 적용할 운영 도메인 목록(쉼표 구분). 호출 인자에 해당 URL이 있거나, 대상 탭이 현재 그 사이트에 있을 때 확인을 요청합니다(탭의 현재 주소는 실행 중인 브리지에서 조회하며, 브리지가 응답하지 않으면 인자에 든 URL만 검사합니다). |
+| `AGY_CHROME_CONFIRM_DOMAINS` | `hooks.json`의 선택형 `chrome-prod-domain-guard` `PreToolUse` 훅에서 강제 확인(`force_ask`)을 적용할 운영 도메인 목록(쉼표 구분). 호출 인자에 해당 URL이 있거나, 대상 탭이 현재 그 사이트에 있을 때 확인을 요청합니다(탭의 현재 주소는 실행 중인 브리지에서 조회하며, 브리지가 응답하지 않으면 인자에 든 URL만 검사합니다). 도메인이 설정된 상태에서 훅이 호출을 검사할 수 없으면(훅 스크립트를 불러오지 못함, 입력이 너무 크거나 올바른 JSON이 아님) 통과시키지 않고 확인을 요청합니다. |
 
 ## 보안
 

@@ -92,17 +92,51 @@ export function fetchManagedTabs({
   });
 }
 
-function readStdin(maxBytes = 256 * 1024) {
+// Large enough for any real tool call; beyond it the call is not parsed at all.
+export const MAX_HOOK_INPUT_BYTES = 8 * 1024 * 1024;
+
+function readStdin(maxBytes = MAX_HOOK_INPUT_BYTES) {
   return new Promise((resolve) => {
     const chunks = [];
     let total = 0;
+    let truncated = false;
     process.stdin.on('data', (chunk) => {
       total += chunk.length;
       if (total <= maxBytes) chunks.push(chunk);
+      else truncated = true;
     });
-    process.stdin.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    process.stdin.on('error', () => resolve(''));
+    process.stdin.on('end', () => resolve({ text: Buffer.concat(chunks).toString('utf8'), truncated }));
+    process.stdin.on('error', () => resolve({ text: '', truncated: true }));
   });
+}
+
+/**
+ * Decides from the raw hook input. A call that cannot be inspected (cut off, not JSON, or the
+ * check itself failed) is never waved through while guarded domains are configured: the user is
+ * asked instead. Without configured domains the hook stays a no-op.
+ */
+export async function decideFromRawInput(
+  text,
+  { truncated = false, confirmDomains = process.env.AGY_CHROME_CONFIRM_DOMAINS || '', getTabs = fetchManagedTabs } = {},
+) {
+  if (parseDomains(confirmDomains).length === 0) return {};
+  const uninspected = (why) => ({
+    decision: 'force_ask',
+    reason: `The production-domain guard could not inspect this tool call (${why}). Confirm before running it.`,
+  });
+  if (truncated) return uninspected('its input is too large');
+  let input;
+  try {
+    input = String(text || '').trim() ? JSON.parse(text) : {};
+  } catch {
+    return uninspected('its input is not valid JSON');
+  }
+  try {
+    return await runProdDomainGuardHook(input, { confirmDomains, getTabs });
+  } catch (err) {
+    console.error(String(err));
+    return uninspected('the check failed');
+  }
 }
 
 function parseDomains(raw) {
@@ -189,15 +223,9 @@ export async function runProdDomainGuardHook(
 }
 
 export async function main() {
-  const raw = await readStdin();
-  try {
-    const input = raw.trim() ? JSON.parse(raw) : {};
-    const out = await runProdDomainGuardHook(input);
-    process.stdout.write(JSON.stringify(out) + '\n');
-  } catch (err) {
-    console.error(String(err));
-    process.stdout.write('{}\n');
-  }
+  const { text, truncated } = await readStdin();
+  const out = await decideFromRawInput(text, { truncated });
+  process.stdout.write(JSON.stringify(out) + '\n');
 }
 
 function isMainModule(metaUrl) {

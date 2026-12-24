@@ -178,7 +178,18 @@ export class ImageCache {
     const dir = this._ensureTempDir();
     const ext = extForMimeType(entry.mimeType);
     const tempPath = path.join(dir, `${entry.imageId}${ext}`);
-    const fd = fs.openSync(tempPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | O_NOFOLLOW, 0o600);
+    // The name is new inside this process's private temp directory, so the file must not exist
+    // yet. O_EXCL refuses anything already at the path (a planted link included) on platforms
+    // where O_NOFOLLOW is unavailable; a leftover from a failed write is removed, never followed.
+    const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW;
+    let fd;
+    try {
+      fd = fs.openSync(tempPath, flags, 0o600);
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+      fs.unlinkSync(tempPath);
+      fd = fs.openSync(tempPath, flags, 0o600);
+    }
     try {
       fs.writeFileSync(fd, entry.buffer);
     } finally {
