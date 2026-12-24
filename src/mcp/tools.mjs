@@ -271,6 +271,10 @@ export const TOOL_DEFINITIONS = [
           maxItems: 4,
           description: '[x0, y0, x1, y1] viewport rectangle in CSS pixels for action="zoom".',
         },
+        annotate_refs: {
+          type: 'boolean',
+          description: 'If true on action="screenshot", draws temporary numbered [N] badges over visible interactive elements, removes them after capture, and returns a refLegend map.',
+        },
       },
     },
   },
@@ -1170,6 +1174,7 @@ export async function executeMcpTool(
           imageWidth: result.imageWidth,
           imageHeight: result.imageHeight,
           coordinateScale: result.coordinateScale,
+          ...(result.refLegend ? { refLegend: result.refLegend } : {}),
           note:
             result.coordinateScale && result.coordinateScale !== 1
               ? `Image is ${result.coordinateScale}x CSS pixels: divide image coordinates by ${result.coordinateScale} before clicking.`

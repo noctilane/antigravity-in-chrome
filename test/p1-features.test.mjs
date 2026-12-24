@@ -103,3 +103,115 @@ test('P1-5: CdpMonitor captures requestId, masks sensitive headers, and retrieve
   assert.equal(maskHeaders({ 'x-csrf-token': 't' })['x-csrf-token'], '[REDACTED]');
   await assert.rejects(() => monitor.readNetworkDetail(10, 'missing-id'), /not found/);
 });
+
+test('P1-6: showRefAnnotations draws numbered badges and handleComputer always clears them', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const src = fs.readFileSync(new URL('../extension/content/dom-agent.js', import.meta.url), 'utf8');
+  const sandbox = {};
+  vm.runInNewContext(src, sandbox);
+
+  const appended = [];
+  let removed = false;
+  let overlayEl = null;
+  const mkNode = (tag, attrs = {}, rect = null, text = '') => {
+    const node = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      attrs: { ...attrs },
+      id: attrs.id || '',
+      style: {},
+      children: [],
+      childNodes: text ? [{ nodeType: 3, nodeValue: text }] : [],
+      getAttribute(k) { return this.attrs[k] ?? null; },
+      setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'id') this.id = String(v); },
+      getBoundingClientRect() { return rect || { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }; },
+      closest() { return null; },
+      appendChild(child) { this.children.push(child); },
+      remove() { removed = true; overlayEl = null; },
+    };
+    return node;
+  };
+  const btn = mkNode('button', {}, { left: 20, top: 30, right: 120, bottom: 60, width: 100, height: 30 }, 'Save');
+  const hiddenBtn = mkNode('button', { 'aria-hidden': 'true' }, { left: 20, top: 80, right: 120, bottom: 110, width: 100, height: 30 }, 'Hidden');
+  const offscreen = mkNode('a', { href: '/more' }, { left: 20, top: 950, right: 120, bottom: 980, width: 100, height: 30 }, 'More');
+  const body = mkNode('body');
+  body.children = [btn, hiddenBtn, offscreen];
+  const docEl = {
+    nodeType: 1,
+    tagName: 'HTML',
+    clientWidth: 1280,
+    clientHeight: 800,
+    children: [body],
+    appendChild(el) { overlayEl = el; appended.push(el); },
+  };
+  const doc = {
+    body,
+    documentElement: docEl,
+    defaultView: { innerWidth: 1280, innerHeight: 800, getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }) },
+    createElement: (tag) => mkNode(tag),
+    getElementById: (id) => (overlayEl && overlayEl.id === id ? overlayEl : null),
+  };
+
+  const agent = sandbox.__agyCreateDomAgent(doc);
+  const res = agent.showRefAnnotations();
+  assert.equal(res.count, 1);
+  assert.equal(res.marks[0].mark, 1);
+  assert.equal(res.marks[0].role, 'button');
+  assert.equal(res.marks[0].name, 'Save');
+  assert.match(res.marks[0].ref, /^ref_\d+$/);
+  assert.ok(overlayEl);
+  assert.equal(appended.length, 1);
+
+  const clr = agent.clearRefAnnotations();
+  assert.equal(clr.cleared, true);
+  assert.equal(removed, true);
+
+  // Verify handleComputer always calls clearRefAnnotations even when captureScreenshot throws
+  const { createExtensionRuntime } = await import('../extension/background/service-worker.js');
+  const calls = [];
+  const tabs = new Map([[10, { id: 10, url: 'https://example.com', groupId: 5, windowId: 1, status: 'complete' }]]);
+  const api = {
+    runtime: { id: 'ckbboikabkmdigmlfbejkkcefbahifjc', sendMessage: async () => {}, onMessage: { addListener() {} } },
+    storage: { local: { async get() { return {}; }, async set() {}, async remove() {} } },
+    alarms: { create() {}, onAlarm: { addListener() {} } },
+    sidePanel: { setPanelBehavior: async () => {} },
+    action: { setBadgeText() {}, setBadgeBackgroundColor() {} },
+    tabGroups: { async get(id) { return { id, title: 'Antigravity' }; }, async query() { return [{ id: 5, title: 'Antigravity' }]; }, async update() {} },
+    windows: { async get() { return { id: 1, type: 'normal' }; }, async update() {} },
+    tabs: {
+      async get(id) { return tabs.get(id); },
+      async query() { return [...tabs.values()]; },
+      async sendMessage() {},
+      onCreated: { addListener() {} },
+      onRemoved: { addListener() {} },
+      onUpdated: { addListener() {}, removeListener() {} },
+    },
+    debugger: {
+      async attach() {},
+      async detach() {},
+      async sendCommand(_t, method) {
+        if (method === 'Page.captureScreenshot') throw new Error('boom');
+        return {};
+      },
+      onEvent: { addListener() {} },
+      onDetach: { addListener() {} },
+    },
+    scripting: {
+      executeScript: async ({ args = [] }) => {
+        const [fn] = args;
+        calls.push(fn);
+        if (fn === 'showRefAnnotations') return [{ result: { value: { count: 1, marks: [{ mark: 1, ref: 'ref_1', role: 'button', name: 'Go' }] } } }];
+        if (fn === 'clearRefAnnotations') return [{ result: { value: { cleared: true } } }];
+        return [{ result: { width: 1280, height: 800 } }];
+      },
+    },
+  };
+  const rt = createExtensionRuntime({ chromeApi: api });
+  await rt.init();
+  await assert.rejects(() => rt.dispatchCommand('computer', { tabId: 10, action: 'screenshot', annotate_refs: true }), /boom/);
+  assert.ok(calls.includes('showRefAnnotations'));
+  assert.ok(calls.includes('clearRefAnnotations'));
+  await rt.cdpInput.detachAll();
+});
+

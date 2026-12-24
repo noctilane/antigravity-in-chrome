@@ -959,14 +959,29 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     const { tabId, action } = params;
 
     if (action === 'screenshot' || action === 'zoom') {
-      return withOverlaySuspended(tabId, { hide: true }, () =>
-        cdpInput.captureScreenshot(tabId, {
-          region: action === 'zoom' ? params.region : undefined,
-          format: params.format || 'jpeg',
-          quality: params.quality ?? 78,
-          getCssViewport: () => getCssViewport(tabId),
-        }),
-      );
+      const annotate = action === 'screenshot' && Boolean(params.annotate_refs);
+      let refLegend;
+      return withOverlaySuspended(tabId, { hide: true }, async () => {
+        if (annotate) {
+          const ann = await callAgent(tabId, 'showRefAnnotations', { maxMarks: params.max_marks || 80 }).catch(() => null);
+          if (Array.isArray(ann?.marks)) {
+            refLegend = ann.marks.map(({ mark, ref, role, name }) => ({ mark, ref, role, name }));
+          }
+        }
+        try {
+          const shot = await cdpInput.captureScreenshot(tabId, {
+            region: action === 'zoom' ? params.region : undefined,
+            format: params.format || 'jpeg',
+            quality: params.quality ?? 78,
+            getCssViewport: () => getCssViewport(tabId),
+          });
+          return refLegend ? { ...shot, refLegend } : shot;
+        } finally {
+          if (annotate) {
+            await callAgent(tabId, 'clearRefAnnotations', {}).catch(() => {});
+          }
+        }
+      });
     }
     if (action === 'type' || action === 'key') return performComputerInput(params);
     return withOverlaySuspended(tabId, { hide: false }, () => performComputerInput(params));
