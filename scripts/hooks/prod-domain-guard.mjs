@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { pathToFileURL } from 'node:url';
 
+import { normalizeDomain } from '../../extension/background/permissions.js';
+
 function readStdin(maxBytes = 256 * 1024) {
   return new Promise((resolve) => {
     const chunks = [];
@@ -17,17 +19,16 @@ function readStdin(maxBytes = 256 * 1024) {
 function parseDomains(raw) {
   return String(raw || '')
     .split(/[\s,;]+/)
-    .map((d) => d.trim().toLowerCase().replace(/^\*\./, '.'))
+    .map((token) => normalizeDomain(token.trim().replace(/^\.+/, '')))
     .filter(Boolean);
 }
 
 function hostnameMatches(hostname, pattern) {
-  const host = hostname.toLowerCase();
-  if (pattern.startsWith('.')) {
-    const bare = pattern.slice(1);
-    return host === bare || host.endsWith(pattern);
-  }
-  return host === pattern || host.endsWith(`.${pattern}`);
+  const host = String(hostname || '').toLowerCase().replace(/\.+$/, '');
+  if (!host || !pattern) return false;
+  if (host === pattern) return true;
+  if (pattern.startsWith('[')) return false;
+  return host.endsWith(`.${pattern}`);
 }
 
 function extractUrls(value, found = []) {
@@ -62,7 +63,7 @@ export function runProdDomainGuardHook(
     } catch {
       continue;
     }
-    const host = parsed.hostname.toLowerCase();
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
     if (patterns.some((p) => hostnameMatches(host, p))) {
       return {
         decision: 'force_ask',

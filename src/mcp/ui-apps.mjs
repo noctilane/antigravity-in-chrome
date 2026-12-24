@@ -202,20 +202,36 @@ export function readUiResource(uri, uiCaps) {
   };
 }
 
-function capStructuredContent(obj) {
+export function capStructuredContent(obj, maxBytes = MAX_STRUCTURED_CONTENT_BYTES) {
   if (!obj) return undefined;
-  const raw = JSON.stringify(obj);
-  if (Buffer.byteLength(raw, 'utf8') <= MAX_STRUCTURED_CONTENT_BYTES) {
+  const byteSize = (value) => Buffer.byteLength(JSON.stringify(value), 'utf8');
+  if (byteSize(obj) <= maxBytes) {
     return obj;
   }
-  // Shrink arrays gracefully to stay strictly below 1 MiB trajectory cap
+
+  // Iteratively shrink array fields so structuredContent is guaranteed strictly <= maxBytes
   const trimmed = { ...obj, truncatedForUi: true };
-  for (const key of ['requests', 'events', 'recipe']) {
-    if (Array.isArray(trimmed[key]) && trimmed[key].length > 50) {
-      trimmed[key] = trimmed[key].slice(0, 50);
+  const arrayKeys = ['requests', 'events', 'recipe', 'tabs', 'browsers'];
+  for (let limit = 100; limit >= 0 && byteSize(trimmed) > maxBytes; limit = limit > 10 ? Math.floor(limit / 2) : limit - 2) {
+    const cap = Math.max(0, limit);
+    for (const key of arrayKeys) {
+      if (Array.isArray(trimmed[key]) && trimmed[key].length > cap) {
+        trimmed[key] = trimmed[key].slice(0, cap);
+      }
     }
+    if (cap === 0) break;
   }
-  return trimmed;
+
+  if (byteSize(trimmed) <= maxBytes) {
+    return trimmed;
+  }
+
+  return {
+    view: trimmed.view || 'unknown',
+    truncatedForUi: true,
+    ...(typeof trimmed.title === 'string' ? { title: trimmed.title.slice(0, 200) } : {}),
+    ...(typeof trimmed.summary === 'string' ? { summary: trimmed.summary.slice(0, 200) } : {}),
+  };
 }
 
 export function buildUiStructuredContent(toolName, args = {}, rawResult) {
@@ -254,7 +270,7 @@ export function buildUiStructuredContent(toolName, args = {}, rawResult) {
         ? rawResult.frameCount
         : Array.isArray(rawResult.frames)
           ? rawResult.frames.length
-          : segments.filter((s) => s && (s.dataUrl || s.screenshot)).length;
+          : segments.filter((s) => s && (s.frameDataUrl || s.dataUrl || s.screenshot)).length;
     const events = actions.slice(0, 200).map((a, idx) => {
       const label = a.tool || a.method || a.action || 'step';
       const detail = a.url || a.summary || '';
@@ -407,18 +423,18 @@ export async function executeUiOnlyTool(name, args = {}, { bridgeClient, signal 
       const frames = Array.isArray(res?.frames)
         ? res.frames
         : Array.isArray(res?.segments)
-          ? res.segments.filter((s) => s && (s.dataUrl || s.screenshot))
+          ? res.segments.filter((s) => s && (s.frameDataUrl || s.dataUrl || s.screenshot))
           : [];
       const frame = frames[frameIndex];
-      const dataUrl = frame?.dataUrl || frame?.screenshot || null;
+      const dataUrl = frame?.frameDataUrl || frame?.dataUrl || frame?.screenshot || null;
       const structuredContent = frame && dataUrl
         ? {
             source: 'audit',
             frameIndex,
             totalFrames: frames.length,
             dataUrl,
-            timestamp: frame.timestamp ?? null,
-            caption: frame.label || frame.action || `Audit frame ${frameIndex + 1} / ${frames.length}`,
+            timestamp: frame.ts ?? frame.timestamp ?? null,
+            caption: frame.title || frame.url || frame.label || frame.action || `Audit frame ${frameIndex + 1} / ${frames.length}`,
           }
         : {
             source: 'audit',

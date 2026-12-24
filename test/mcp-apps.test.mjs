@@ -4,7 +4,12 @@ import test from 'node:test';
 
 import { McpServer } from '../src/mcp/server.mjs';
 import { TOOL_DEFINITIONS } from '../src/mcp/tools.mjs';
-import { MAX_STRUCTURED_CONTENT_BYTES, MCP_APP_MIME, UI_RESOURCE_URIS } from '../src/mcp/ui-apps.mjs';
+import {
+  capStructuredContent,
+  MAX_STRUCTURED_CONTENT_BYTES,
+  MCP_APP_MIME,
+  UI_RESOURCE_URIS,
+} from '../src/mcp/ui-apps.mjs';
 
 function createHarness(bridgeClient) {
   const input = new PassThrough();
@@ -248,7 +253,87 @@ test('Antigravity App host gets full MCP Apps (ui:// views, CSP, compact structu
     });
     assert.equal(loaded.result.isError, false);
     assert.match(loaded.result.structuredContent.dataUrl, /^data:image\/png;base64,/);
+
+    // 4. chrome-panel.html uses focus_window (matching tools.mjs schema) and strips newlines in New Chat prompt
+    const panelHtml = (await rpc('resources/read', { uri: UI_RESOURCE_URIS.chromePanel })).result.contents[0].text;
+    assert.ok(panelHtml.includes('focus_window: true'), 'chrome-panel.html must pass focus_window to set_tab_focus');
+    assert.ok(!panelHtml.includes('focusWindow'), 'chrome-panel.html must not use camelCase focusWindow');
+    assert.ok(panelHtml.includes('cleanInline(tab.title'), 'chrome-panel.html must sanitize newlines in tab title');
   } finally {
     await close();
   }
+});
+
+test('audit_replay structuredContent and _ui_load_replay_frame read segment frameDataUrl and capStructuredContent enforces hard byte cap', async () => {
+  const bridge = {
+    async ensureHub() {},
+    async close() {},
+    async callExtension(method, params) {
+      if (method === 'audit_replay') {
+        return {
+          sessionId: 'aud-42',
+          actionCount: 1,
+          actions: [{ method: 'navigate', url: 'https://app.example/settings' }],
+          segments: [
+            {
+              ts: 1700000000000,
+              tabId: 12,
+              title: 'Settings Page',
+              url: 'https://app.example/settings',
+              frameDataUrl: 'data:image/jpeg;base64,/9j/4AAQ',
+            },
+          ],
+        };
+      }
+      throw new Error(`Unexpected ${method}`);
+    },
+  };
+
+  const { rpc, close } = createHarness(bridge);
+  try {
+    await rpc('initialize', {
+      protocolVersion: '2025-03-26',
+      capabilities: {
+        extensions: {
+          'io.modelcontextprotocol/ui': { mimeTypes: [MCP_APP_MIME] },
+        },
+      },
+    });
+
+    const audit = await rpc('tools/call', { name: 'audit_replay', arguments: { action: 'get' } });
+    assert.equal(audit.result.isError, false);
+    assert.equal(audit.result.structuredContent.frameCount, 1);
+
+    const frame = await rpc('tools/call', {
+      name: '_ui_load_replay_frame',
+      arguments: { source: 'audit', frameIndex: 0 },
+    });
+    assert.equal(frame.result.isError, false);
+    assert.equal(frame.result.structuredContent.dataUrl, 'data:image/jpeg;base64,/9j/4AAQ');
+    assert.equal(frame.result.structuredContent.timestamp, 1700000000000);
+    assert.equal(frame.result.structuredContent.caption, 'Settings Page');
+  } finally {
+    await close();
+  }
+
+  // Hard cap guarantee even when 50 items or huge scalar fields would exceed maxBytes
+  const oversized = {
+    view: 'network-inspector',
+    title: 'Big',
+    requests: Array.from({ length: 120 }, (_, i) => ({ id: i, blob: 'x'.repeat(200) })),
+  };
+  const capped = capStructuredContent(oversized, 1500);
+  assert.equal(capped.truncatedForUi, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(capped), 'utf8') <= 1500);
+
+  const hugeScalar = {
+    view: 'audit-replay',
+    title: 'Huge',
+    summary: 'ok',
+    giantField: 'z'.repeat(10_000),
+  };
+  const fallback = capStructuredContent(hugeScalar, 512);
+  assert.equal(fallback.truncatedForUi, true);
+  assert.equal(fallback.giantField, undefined);
+  assert.ok(Buffer.byteLength(JSON.stringify(fallback), 'utf8') <= 512);
 });

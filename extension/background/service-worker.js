@@ -8,7 +8,7 @@ import {
 import { CdpInputController, DialogOpenedError, parseModifierMask } from './cdp-input.js';
 import { CdpMonitor } from './cdp-monitor.js';
 import { CONFIG_CATALOG, createRng, getDefaultConfig, validateConfigEntry } from './humanize.js';
-import { PermissionController } from './permissions.js';
+import { PermissionController, isRestrictedTargetUrl } from './permissions.js';
 import { TabGroupManager } from './tab-manager.js';
 
 const NATIVE_HOST_NAME = 'com.antigravity.chrome';
@@ -3327,12 +3327,17 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
               });
             } else {
               const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-              if (active) {
-                await tabManager.attachTab(active.id).catch(() => {});
-                payload.tabId = active.id;
-                payload.title = active.title || '';
-                payload.url = active.url || '';
+              if (!active) throw new Error('No active tab found.');
+              if (isRestrictedTargetUrl(active.url)) {
+                throw new Error('Restricted browser pages cannot be sent to Antigravity.');
               }
+              if (permissions.isUrlBlocked(active.url)) {
+                throw new Error('Blocked sites cannot be sent to Antigravity.');
+              }
+              await tabManager.attachTab(active.id);
+              payload.tabId = active.id;
+              payload.title = active.title || '';
+              payload.url = active.url || '';
             }
             return requestReverseHandoff(payload);
           }

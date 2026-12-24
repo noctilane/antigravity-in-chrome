@@ -547,6 +547,17 @@ export class BridgeHub extends EventEmitter {
       });
       return;
     }
+    const safePayload = payload && typeof payload === 'object' ? payload : {};
+    const payloadBytes = Buffer.byteLength(JSON.stringify(safePayload), 'utf8');
+    if (payloadBytes > 128 * 1024) {
+      sourceConn.send({
+        type: 'reverse_handoff_ack',
+        id: originalId,
+        ok: false,
+        error: 'Antigravity handoff payload exceeds 128 KB limit.',
+      });
+      return;
+    }
     const hubId = `handoff_${this._nextHandoffId++}`;
     const timer = setTimeout(() => {
       if (!this._pendingHandoffs.delete(hubId)) return;
@@ -564,7 +575,7 @@ export class BridgeHub extends EventEmitter {
     sidecarConn.send({
       type: 'reverse_handoff',
       id: hubId,
-      payload: payload && typeof payload === 'object' ? payload : {},
+      payload: safePayload,
     });
   }
 
@@ -730,6 +741,12 @@ export class BridgeHub extends EventEmitter {
     });
 
     conn.on('close', () => {
+      for (const [id, pending] of [...this._pendingHandoffs.entries()]) {
+        if (pending.sourceConn === conn) {
+          this._pendingHandoffs.delete(id);
+          clearTimeout(pending.timer);
+        }
+      }
       const current = this._extensionConns.get(entry.browserId);
       if (current?.conn !== conn) return;
       this._extensionConns.delete(entry.browserId);

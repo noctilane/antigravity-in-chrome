@@ -262,4 +262,25 @@ test('PreToolUse prod-domain-guard hook enforces force_ask only for configured d
     { AGY_CHROME_CONFIRM_DOMAINS: 'prod.example.com' },
   );
   assert.deepEqual(miss, {});
+
+  // Trailing dot, underscore labels, IDN/punycode, and IPv6 literals align with permissions.js
+  for (const [confirmDomains, url] of [
+    ['prod.example.com', 'https://prod.example.com./billing'],
+    ['*.prod.example.com', 'https://a_b.prod.example.com/admin'],
+    ['bücher.de', 'https://shop.bücher.de/checkout'],
+    ['[::1]', 'http://[::1]:3000/admin'],
+  ]) {
+    const res = runProdDomainGuardHook(
+      { toolCall: { name: 'navigate', args: { url } } },
+      { confirmDomains },
+    );
+    assert.equal(res.decision, 'force_ask', `${confirmDomains} should match ${url}`);
+  }
+  assert.deepEqual(
+    runProdDomainGuardHook(
+      { toolCall: { name: 'navigate', args: { url: 'http://[::2]:3000/' } } },
+      { confirmDomains: '[::1]' },
+    ),
+    {},
+  );
 });

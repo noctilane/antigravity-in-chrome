@@ -255,3 +255,122 @@ test('buildHandoffPrompt formats demo recipe cleanly inside untrusted data bound
   assert.match(prompt, /1\. Click "New Expense"/);
   assert.match(prompt, /2\. Type "42\.00" into Amount/);
 });
+
+test('Ask Antigravity rejects restricted browser URLs and blocked sites without leaking tab metadata', async () => {
+  const sentToBridge = [];
+  let portMessageListener = null;
+  let runtimeMessageListener = null;
+  let activeTab = { id: 88, title: 'Chrome Passwords', url: 'chrome://settings/passwords', windowId: 1, groupId: -1 };
+
+  const mockChrome = {
+    runtime: {
+      id: 'ext-id-2',
+      connectNative() {
+        return {
+          postMessage(msg) { sentToBridge.push(msg); },
+          disconnect() {},
+          onMessage: { addListener(fn) { portMessageListener = fn; } },
+          onDisconnect: { addListener() {} },
+        };
+      },
+      onMessage: { addListener(fn) { runtimeMessageListener = fn; } },
+      sendMessage() { return Promise.resolve(); },
+    },
+    storage: {
+      local: {
+        get: async () => ({ blockedDomains: ['bank.example.com'] }),
+        set: async () => {},
+        remove: async () => {},
+      },
+      session: { get: async () => ({}), set: async () => {} },
+    },
+    tabs: {
+      query: async () => [activeTab],
+      get: async () => activeTab,
+      group: async () => 5,
+      onRemoved: { addListener() {} },
+      onUpdated: { addListener() {} },
+    },
+    tabGroups: {
+      query: async () => [{ id: 5, title: 'Antigravity', color: 'blue' }],
+      update: async () => ({}),
+    },
+    alarms: { create() {}, onAlarm: { addListener() {} } },
+    sidePanel: { setPanelBehavior: async () => {} },
+  };
+
+  const runtime = createExtensionRuntime({ chromeApi: mockChrome, timeouts: { connectMs: 50 } });
+  await runtime.init();
+  portMessageListener({ type: 'hello_ack', capabilities: { reverseHandoff: true } });
+
+  const sendTab = () =>
+    new Promise((resolve) => {
+      runtimeMessageListener({ type: 'agy:send-to-antigravity', kind: 'tab' }, { id: 'ext-id-2' }, resolve);
+    });
+
+  // 1. Restricted chrome:// page rejected
+  const restrictedRes = await sendTab();
+  assert.equal(restrictedRes.ok, false);
+  assert.match(restrictedRes.error, /Restricted browser pages/);
+  assert.equal(sentToBridge.some((m) => m.type === 'reverse_handoff'), false);
+
+  // 2. Blocked site (including subdomain) rejected
+  activeTab = { id: 89, title: 'Bank Vault', url: 'https://login.bank.example.com/account', windowId: 1, groupId: -1 };
+  const blockedRes = await sendTab();
+  assert.equal(blockedRes.ok, false);
+  assert.match(blockedRes.error, /Blocked sites/);
+  assert.equal(sentToBridge.some((m) => m.type === 'reverse_handoff'), false);
+});
+
+test('BridgeHub rejects oversized reverse_handoff payloads and cleans up pending handoffs when extension closes', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sidecar-cap-'));
+  const stateFilePath = path.join(tmpDir, 'bridge.json');
+  const hub = new BridgeHub({
+    stateFilePath,
+    ipcSocketPath: null,
+    port: 0,
+    pairingKey: 'b'.repeat(64),
+    unref: true,
+  });
+
+  let extConn = null;
+  let sidecarConn = null;
+  try {
+    const state = await hub.start();
+    const wsUrl = `ws://${state.host}:${state.port}/ws`;
+
+    sidecarConn = await connectWebSocket(wsUrl, {
+      headers: { 'x-agy-role': 'sidecar', 'x-agy-bridge-token': state.token },
+    });
+    extConn = await connectWebSocket(wsUrl, {
+      headers: { 'x-agy-bridge-token': state.token },
+    });
+
+    // Oversized payload (>128 KB) is rejected immediately
+    const ackPromise = waitForMessage(extConn, (m) => m.type === 'reverse_handoff_ack' && m.id === 'big');
+    extConn.send({
+      type: 'reverse_handoff',
+      id: 'big',
+      payload: { kind: 'tab', title: 'x'.repeat(140 * 1024) },
+    });
+    const ack = await ackPromise;
+    assert.equal(ack.ok, false);
+    assert.match(ack.error, /128 KB/);
+
+    // Extension closes mid-handoff -> hub cleans up _pendingHandoffs entry
+    const receivedBySidecar = waitForMessage(sidecarConn, (m) => m.type === 'reverse_handoff');
+    extConn.send({ type: 'reverse_handoff', id: 'pending-1', payload: { kind: 'tab', title: 'ok' } });
+    await receivedBySidecar;
+    assert.equal(hub._pendingHandoffs.size, 1);
+
+    extConn.close();
+    extConn = null;
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(hub._pendingHandoffs.size, 0);
+  } finally {
+    sidecarConn?.close();
+    extConn?.close();
+    await hub.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
