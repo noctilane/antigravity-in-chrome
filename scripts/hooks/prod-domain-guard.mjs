@@ -1,0 +1,200 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import http from 'node:http';
+import { pathToFileURL } from 'node:url';
+
+import { normalizeDomain } from '../../extension/background/permissions.js';
+import { getDefaultBridgePaths } from '../../src/bridge/hub.mjs';
+
+// Actions that only look at the page never need a confirmation.
+const READ_ONLY_COMPUTER_ACTIONS = new Set(['screenshot', 'zoom', 'wait']);
+
+/**
+ * Asks the running bridge (never starts one) for the managed tabs and their current URLs.
+ * Most browser tools carry only a tabId, so this is the only way to know which site they act on.
+ * Resolves to null when the bridge or the extension cannot answer in time.
+ */
+export function fetchManagedTabs({
+  stateFilePath = process.env.AGY_CHROME_BRIDGE_STATE || getDefaultBridgePaths().stateFilePath,
+  timeoutMs = 1500,
+  createConnection,
+} = {}) {
+  return new Promise((resolve) => {
+    let state;
+    try {
+      state = JSON.parse(fs.readFileSync(stateFilePath, 'utf8'));
+    } catch {
+      resolve(null);
+      return;
+    }
+    if (!state || !state.token || (!state.ipcSocketPath && !state.port)) {
+      resolve(null);
+      return;
+    }
+    let settled = false;
+    let timer = null;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const body = JSON.stringify({
+      method: 'tabs_context',
+      params: { createIfEmpty: false },
+      timeoutMs: Math.max(200, timeoutMs - 200),
+      waitForExtensionMs: 0,
+    });
+    let req;
+    try {
+      const endpoint = createConnection
+        ? { createConnection }
+        : state.ipcSocketPath
+          ? { socketPath: state.ipcSocketPath }
+          : { hostname: state.host || '127.0.0.1', port: state.port };
+      req = http.request({
+        ...endpoint,
+        ...(createConnection ? {} : { agent: false }),
+        path: '/rpc',
+        method: 'POST',
+        headers: {
+          Host: state.host || 'localhost',
+          Connection: 'close',
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(body),
+          'x-agy-bridge-token': String(state.token),
+        },
+      });
+    } catch {
+      finish(null);
+      return;
+    }
+    timer = setTimeout(() => {
+      req.destroy();
+      finish(null);
+    }, timeoutMs);
+    timer.unref?.();
+    req.on('response', (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        try {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          finish(parsed?.ok && Array.isArray(parsed.result?.tabs) ? parsed.result.tabs : null);
+        } catch {
+          finish(null);
+        }
+      });
+      res.on('error', () => finish(null));
+    });
+    req.on('error', () => finish(null));
+    req.end(body);
+  });
+}
+
+function readStdin(maxBytes = 256 * 1024) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let total = 0;
+    process.stdin.on('data', (chunk) => {
+      total += chunk.length;
+      if (total <= maxBytes) chunks.push(chunk);
+    });
+    process.stdin.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    process.stdin.on('error', () => resolve(''));
+  });
+}
+
+function parseDomains(raw) {
+  return String(raw || '')
+    .split(/[\s,;]+/)
+    .map((token) => normalizeDomain(token.trim().replace(/^\.+/, '')))
+    .filter(Boolean);
+}
+
+function hostnameMatches(hostname, pattern) {
+  const host = String(hostname || '').toLowerCase().replace(/\.+$/, '');
+  if (!host || !pattern) return false;
+  if (host === pattern) return true;
+  if (pattern.startsWith('[')) return false;
+  return host.endsWith(`.${pattern}`);
+}
+
+function extractUrls(value, found = []) {
+  if (typeof value === 'string') {
+    const matches = value.match(/https?:\/\/[^\s"'<>]+/gi);
+    if (matches) found.push(...matches);
+    return found;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) extractUrls(item, found);
+  } else if (value && typeof value === 'object') {
+    for (const v of Object.values(value)) extractUrls(v, found);
+  }
+  return found;
+}
+
+function matchingHost(rawUrl, patterns) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return '';
+  }
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+  return patterns.some((p) => hostnameMatches(host, p)) ? host : '';
+}
+
+export async function runProdDomainGuardHook(
+  input = {},
+  { confirmDomains = process.env.AGY_CHROME_CONFIRM_DOMAINS || '', getTabs = fetchManagedTabs } = {},
+) {
+  const patterns = parseDomains(confirmDomains);
+  if (patterns.length === 0) return {};
+
+  const toolName = String(input?.toolCall?.name || '');
+  const args = input?.toolCall?.args || {};
+  const ask = (host, where) => ({
+    decision: 'force_ask',
+    reason: `Target host "${host}"${where} matches AGY_CHROME_CONFIRM_DOMAINS. Confirm before running ${toolName || 'browser tool'}.`,
+  });
+
+  // 1. A URL written in the arguments (navigate, tabs_create, code that names the site)
+  for (const rawUrl of extractUrls(args)) {
+    const host = matchingHost(rawUrl, patterns);
+    if (host) return ask(host, '');
+  }
+
+  // 2. The site the targeted tab is on right now. Tab-scoped tools (click, type, run JavaScript,
+  //    upload, accept a dialog) name only a tabId; a batch of code can reach any managed tab.
+  const isCodeBatch = /execute_code/.test(toolName);
+  const tabId = Number(args?.tabId);
+  if (!isCodeBatch && !Number.isFinite(tabId)) return {};
+  if (/computer/.test(toolName) && READ_ONLY_COMPUTER_ACTIONS.has(String(args?.action || ''))) return {};
+
+  let tabs = null;
+  try {
+    tabs = await getTabs();
+  } catch {
+    tabs = null;
+  }
+  if (!Array.isArray(tabs)) return {};
+  for (const tab of tabs) {
+    if (!isCodeBatch && Number(tab?.tabId) !== tabId) continue;
+    const host = matchingHost(String(tab?.url || ''), patterns);
+    if (host) return ask(host, ` (current site of tab ${tab.tabId})`);
+  }
+
+  return {};
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  const raw = await readStdin();
+  try {
+    const input = raw.trim() ? JSON.parse(raw) : {};
+    const out = await runProdDomainGuardHook(input);
+    process.stdout.write(JSON.stringify(out) + '\n');
+  } catch {
+    process.stdout.write('{}\n');
+  }
+}

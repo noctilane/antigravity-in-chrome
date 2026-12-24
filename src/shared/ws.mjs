@@ -78,7 +78,17 @@ export class WsConnection extends EventEmitter {
 
     socket.setNoDelay?.(true);
     socket.on('data', (chunk) => this._onData(chunk));
-    socket.on('error', (err) => this.emit('error', err));
+    // A broken peer (EPIPE/ECONNRESET) must only end this connection. Re-emitting 'error' with no
+    // listener attached would throw and take the whole bridge process down.
+    socket.on('error', (err) => {
+      if (this.listenerCount('error') > 0) this.emit('error', err);
+      socket.destroy();
+    });
+    // Sockets handed over by http.Server allow half-open: without this a peer that exits without
+    // a close frame leaves the connection looking open until the next write fails.
+    socket.on('end', () => {
+      if (!socket.destroyed) socket.destroy();
+    });
     socket.on('close', () => {
       const wasOpen = this.readyState !== 3;
       this.readyState = 3;

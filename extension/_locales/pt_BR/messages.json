@@ -307,5 +307,20 @@
   },
   "summaryResizeWindow": {
     "message": "Redimensionar janela do navegador"
+  },
+  "btnAskAntigravity": {
+    "message": "Perguntar ao Antigravity"
+  },
+  "btnSendDemoAntigravity": {
+    "message": "Enviar demo para o Antigravity"
+  },
+  "handoffSending": {
+    "message": "Enviando para o Antigravity..."
+  },
+  "handoffSent": {
+    "message": "Nova conversa iniciada no Antigravity."
+  },
+  "handoffFailed": {
+    "message": "Não foi possível iniciar a conversa no Antigravity."
   }
 }

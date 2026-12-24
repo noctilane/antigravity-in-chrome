@@ -17,6 +17,8 @@ const MODE_DESCRIPTION_KEYS = { ask: 'modeAskDesc', auto: 'modeAutoDesc', skip_a
 const els = {
   connBadge: document.getElementById('conn-badge'),
   stopBtn: document.getElementById('stop-btn'),
+  askAntigravityBtn: document.getElementById('ask-antigravity-btn'),
+  handoffStatus: document.getElementById('handoff-status'),
   attachTabBtn: document.getElementById('attach-tab-btn'),
   tabsList: document.getElementById('tabs-list'),
   approvalsSection: document.getElementById('approvals-section'),
@@ -44,6 +46,7 @@ const els = {
   demoNoteForm: document.getElementById('demo-note-form'),
   demoNoteInput: document.getElementById('demo-note-input'),
   demoStatus: document.getElementById('demo-status'),
+  sendDemoAgyBtn: document.getElementById('send-demo-agy-btn'),
 };
 
 let currentShortcuts = [];
@@ -255,6 +258,16 @@ function render(state, context) {
       els.demoStatus.textContent = t('demoStatusSaved', [savedCount], `${savedCount} saved`);
     }
   }
+  const canHandoff = Boolean(state.reverseHandoffAvailable);
+  els.askAntigravityBtn?.classList.toggle('hidden', !canHandoff);
+  els.sendDemoAgyBtn?.classList.toggle(
+    'hidden',
+    !(canHandoff && !demoRecordingActive && (state.savedDemosCount || 0) > 0),
+  );
+  if (!canHandoff && els.handoffStatus) {
+    els.handoffStatus.textContent = '';
+    els.handoffStatus.classList.add('hidden');
+  }
   if (!demoRecordingActive && speechRec) {
     stopSpeechRecognition();
   }
@@ -334,6 +347,29 @@ async function refresh() {
   const res = await sendBg({ type: 'agy:get-state' });
   if (res?.ok) render(res.state, res.context);
 }
+
+async function triggerReverseHandoff(kind) {
+  if (els.handoffStatus) {
+    els.handoffStatus.textContent = t('handoffSending', undefined, 'Sending to Antigravity...');
+    els.handoffStatus.classList.remove('hidden');
+  }
+  const res = await sendBg({ type: 'agy:send-to-antigravity', kind });
+  if (els.handoffStatus) {
+    els.handoffStatus.textContent = res?.ok
+      ? t('handoffSent', undefined, 'Started a new Antigravity conversation.')
+      : res?.error || t('handoffFailed', undefined, 'Could not start Antigravity conversation.');
+    els.handoffStatus.classList.remove('hidden');
+  }
+  await refresh();
+}
+
+els.askAntigravityBtn?.addEventListener('click', () => {
+  void triggerReverseHandoff('tab');
+});
+
+els.sendDemoAgyBtn?.addEventListener('click', () => {
+  void triggerReverseHandoff('demo');
+});
 
 els.attachTabBtn.addEventListener('click', async () => {
   await sendBg({ type: 'agy:attach-active-tab' });

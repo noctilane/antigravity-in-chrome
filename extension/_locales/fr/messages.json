@@ -307,5 +307,20 @@
   },
   "summaryResizeWindow": {
     "message": "Redimensionner la fenêtre"
+  },
+  "btnAskAntigravity": {
+    "message": "Demander à Antigravity"
+  },
+  "btnSendDemoAntigravity": {
+    "message": "Envoyer la démo à Antigravity"
+  },
+  "handoffSending": {
+    "message": "Envoi vers Antigravity..."
+  },
+  "handoffSent": {
+    "message": "Nouvelle conversation Antigravity démarrée."
+  },
+  "handoffFailed": {
+    "message": "Impossible de démarrer la conversation Antigravity."
   }
 }

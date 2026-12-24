@@ -959,7 +959,35 @@ export async function executeMcpTool(
   bridgeClient,
   name,
   args = {},
-  { getClientRoots, imageCache, planState, signal } = {},
+  { getClientRoots, imageCache, planState, sessionState, onRawResult, signal } = {},
+) {
+  let rawResult;
+  let result;
+  try {
+    result = await executeMcpToolCore(bridgeClient, name, args, {
+      getClientRoots,
+      imageCache,
+      planState,
+      sessionState,
+      onRawResult: (raw) => {
+        rawResult = raw;
+        onRawResult?.(raw);
+      },
+      signal,
+    });
+  } catch (err) {
+    sessionState?.recordToolFailure(name, args, err);
+    throw err;
+  }
+  sessionState?.recordToolResult(name, args, rawResult);
+  return result;
+}
+
+async function executeMcpToolCore(
+  bridgeClient,
+  name,
+  args = {},
+  { getClientRoots, imageCache, planState, sessionState, onRawResult, signal } = {},
 ) {
   if (signal?.aborted) {
     throw new Error('Request cancelled');
@@ -990,6 +1018,7 @@ export async function executeMcpTool(
           getClientRoots,
           imageCache,
           planState,
+          sessionState,
           signal,
         }),
     });
@@ -1087,6 +1116,7 @@ export async function executeMcpTool(
         label: 'audit_replay export',
       });
       const auditData = await bridgeClient.callExtension('audit_replay', { action: 'export' }, withSignal());
+      onRawResult?.(auditData);
       const isJson = path.extname(outPath).toLowerCase() === '.json';
       const body = isJson ? JSON.stringify(auditData, null, 2) : buildAuditReplayHtml(auditData);
       writeFileNoFollow(outPath, Buffer.from(body, 'utf8'));
@@ -1102,6 +1132,7 @@ export async function executeMcpTool(
       });
     }
     const res = await bridgeClient.callExtension('audit_replay', args, withSignal());
+    onRawResult?.(res);
     return formatTextContent(res);
   }
 
@@ -1122,6 +1153,7 @@ export async function executeMcpTool(
         },
         withSignal(),
       );
+      onRawResult?.({ trace });
       const recipe = distillDemoRecipe(trace);
       const isMd = path.extname(outPath).toLowerCase() === '.md';
       const body = isMd
@@ -1145,6 +1177,7 @@ export async function executeMcpTool(
     }
 
     const res = await bridgeClient.callExtension('demo_recorder', args, withSignal());
+    onRawResult?.(res);
     if ((args.action === 'stop' || args.action === 'get') && res?.trace) {
       const recipe = distillDemoRecipe(res.trace);
       const traceOut = args.includeFrames
@@ -1365,6 +1398,7 @@ export async function executeMcpTool(
   }
 
   const result = await bridgeClient.callExtension(name, effectiveArgs, withSignal(callOpts));
+  onRawResult?.(result);
 
   if (name === 'computer' && (args.action === 'screenshot' || args.action === 'zoom') && result?.base64Data) {
     const mimeType = result.mimeType || 'image/png';

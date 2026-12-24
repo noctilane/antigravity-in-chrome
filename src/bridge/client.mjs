@@ -308,15 +308,19 @@ export class BridgeClient {
     return rpcRes.data.result;
   }
 
-  async callExtension(method, params = {}, { timeoutMs = 90_000, signal } = {}) {
+  async callExtension(
+    method,
+    params = {},
+    { timeoutMs = 90_000, waitForExtensionMs = this.waitForExtensionMs, autoLaunch = this.autoLaunchBrowser, signal } = {},
+  ) {
     try {
       return await this._callHub(method, params, {
         timeoutMs,
-        waitForExtensionMs: this.waitForExtensionMs,
+        waitForExtensionMs,
         signal,
       });
     } catch (err) {
-      if (signal?.aborted || !this.autoLaunchBrowser || !isExtensionNotConnectedError(err)) {
+      if (signal?.aborted || !autoLaunch || !isExtensionNotConnectedError(err)) {
         throw err;
       }
       try {

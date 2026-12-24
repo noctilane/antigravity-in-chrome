@@ -307,5 +307,20 @@
   },
   "summaryResizeWindow": {
     "message": "調整瀏覽器視窗大小"
+  },
+  "btnAskAntigravity": {
+    "message": "詢問 Antigravity"
+  },
+  "btnSendDemoAntigravity": {
+    "message": "將示範傳送至 Antigravity"
+  },
+  "handoffSending": {
+    "message": "正在傳送至 Antigravity..."
+  },
+  "handoffSent": {
+    "message": "已啟動新的 Antigravity 對話。"
+  },
+  "handoffFailed": {
+    "message": "無法啟動 Antigravity 對話。"
   }
 }

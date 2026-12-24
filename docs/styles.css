@@ -457,6 +457,13 @@ kbd {
   gap: 20px;
 }
 
+.dual-layer-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  margin-top: 20px;
+}
+
 .step-card {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -782,6 +789,7 @@ td code {
     gap: 32px;
   }
   .install-steps,
+  .dual-layer-grid,
   .security-grid {
     grid-template-columns: 1fr;
   }

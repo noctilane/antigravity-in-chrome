@@ -307,5 +307,20 @@
   },
   "summaryResizeWindow": {
     "message": "Browserfenster skalieren"
+  },
+  "btnAskAntigravity": {
+    "message": "Antigravity fragen"
+  },
+  "btnSendDemoAntigravity": {
+    "message": "Demo an Antigravity senden"
+  },
+  "handoffSending": {
+    "message": "Wird an Antigravity gesendet..."
+  },
+  "handoffSent": {
+    "message": "Neue Antigravity-Unterhaltung gestartet."
+  },
+  "handoffFailed": {
+    "message": "Antigravity-Unterhaltung konnte nicht gestartet werden."
   }
 }

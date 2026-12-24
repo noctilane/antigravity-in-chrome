@@ -882,7 +882,7 @@ test('Side panel state broadcasts are throttled but never drop the latest state'
   assert.equal(last.state.activityLog.length, 20); // trailing update carries the final state
 });
 
-test('Native Host installer, Plugin installer, and Antigravity manifests conform to specification', () => {
+test('Native Host installer, Plugin installer, and Antigravity manifests conform to specification', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-install-test-'));
   try {
     // 1. Native Messaging host manifest installation & removal
@@ -917,6 +917,8 @@ test('Native Host installer, Plugin installer, and Antigravity manifests conform
       'author',
       'homepage',
       'repository',
+      'license',
+      'keywords',
       'disabled',
     ]);
     const pluginJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'plugin.json'), 'utf8'));
@@ -926,10 +928,18 @@ test('Native Host installer, Plugin installer, and Antigravity manifests conform
     assert.ok(fs.existsSync(path.join(REPO_ROOT, pluginJson.logo)));
     assert.ok(pluginJson.suggestedPrompts.length <= 3);
 
+    const { TOOL_DEFINITIONS } = await import('../src/mcp/tools.mjs');
+    const knownTools = new Set(TOOL_DEFINITIONS.map((t) => t.name));
     const mcpConfig = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'mcp_config.json'), 'utf8'));
     const serverEntry = mcpConfig.mcpServers.antigravity_in_chrome;
-    assert.equal(serverEntry.command, 'agy-node');
-    assert.ok(fs.existsSync(path.join(REPO_ROOT, serverEntry.args[0])));
+    assert.equal(serverEntry.command, 'node');
+    const cliRel = serverEntry.args[0].replace(/^\$\{PLUGIN_ROOT\}\//, '');
+    assert.ok(fs.existsSync(path.join(REPO_ROOT, cliRel)));
+    assert.equal(typeof serverEntry.timeout, 'number');
+    assert.ok(serverEntry.timeout >= 300);
+    for (const toolName of Object.keys(serverEntry.tools || {})) {
+      assert.ok(knownTools.has(toolName), `Unknown eager tool in mcp_config.json: ${toolName}`);
+    }
 
     const skillMd = fs.readFileSync(path.join(REPO_ROOT, 'skills', 'antigravity-in-chrome', 'SKILL.md'), 'utf8');
     assert.match(skillMd, /^---\nname: antigravity-in-chrome\ndescription:/);

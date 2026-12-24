@@ -4,7 +4,7 @@
 
 [문서 사이트 및 인터랙티브 도구 탐색기 →](https://noctilane.github.io/antigravity-in-chrome/?lang=ko)
 
-Google Antigravity가 로컬 브리지를 통해 사용자의 실제 Chromium 브라우저를 직접 읽고 조작할 수 있게 해 줍니다. Chrome 확장 프로그램(Manifest V3), 네이티브/WebSocket 브리지, 34개 도구의 MCP 서버, Antigravity 플러그인과 스킬로 구성됩니다.
+Google Antigravity는 물론 Claude Code·Cursor·Codex CLI·Windsurf·Claude Desktop 등 모든 표준 MCP 에이전트가 로컬 브리지를 통해 사용자의 실제 Chromium 브라우저를 직접 읽고 조작할 수 있게 해 줍니다. Chrome 확장 프로그램(Manifest V3), 네이티브/WebSocket 브리지, 표준 MCP `prompts`·`resources`를 포함한 34개 도구 MCP 서버, 그리고 Antigravity 네이티브 플러그인(전용 서브에이전트·라이프사이클 훅·지연 도구 로딩·capability 기반 MCP Apps `ui://` 뷰·옵트인 Sidecar 역방향 핸드오프)으로 구성됩니다.
 
 평소 쓰는 브라우저 프로필 안에서 동작하므로 로그인과 쿠키를 그대로 쓸 수 있습니다. 에이전트는 파란색 **Antigravity** 탭 그룹 안의 탭만 다룰 수 있으며, CDP 포커스 에뮬레이션을 통해 사용자의 활성 탭이나 창 포커스를 빼앗지 않고 백그라운드 탭을 제어합니다.
 
@@ -20,19 +20,40 @@ Google Antigravity가 로컬 브리지를 통해 사용자의 실제 Chromium �
 
 1. **확장 프로그램 로드.** `chrome://extensions`(또는 `brave://extensions`, `edge://extensions` 등)를 열고 **개발자 모드**를 켠 다음, **압축해제된 확장 프로그램을 로드합니다**를 눌러 `extension/` 폴더를 선택합니다. 확장 ID는 항상 `ckbboikabkmdigmlfbejkkcefbahifjc`입니다.
 
-2. **네이티브 호스트와 플러그인 등록.**
+2. **네이티브 호스트 등록 및 AI 클라이언트 연결.**
 
    ```bash
    npm run install:host
    ```
 
-   ```bash
-   npm run install:plugin
-   ```
+   - **Google Antigravity (권장 — 전체 네이티브 플러그인):**
 
-   첫 번째 명령은 설치된 브라우저별 Native Messaging 매니페스트(Windows의 경우 HKCU 레지스트리 키 포함)를 등록합니다. 두 번째 명령은 이 폴더를 `~/.gemini/config/plugins/antigravity-in-chrome`에 링크하며, 이후 Antigravity의 Customizations 화면에서 플러그인을 켜고 끌 수 있습니다.
+     ```bash
+     npm run install:plugin
+     ```
+
+     이 폴더를 `~/.gemini/config/plugins/antigravity-in-chrome`에 링크해 34개 MCP 도구(핵심 7개 즉시 로딩 / 27개 지연 로딩, `timeout: 360`), 전용 서브에이전트(`chrome-operator`, `chrome-qa`), 라이프사이클 훅(`SessionStart` 브리지 상태 확인·`Stop` 정리 가드), 스킬, 그리고 Antigravity App용 capability 기반 MCP Apps(`ui://` 인터랙티브 뷰)를 활성화합니다.
+
+   - **기타 MCP 클라이언트 (Claude Code, Claude Desktop, Cursor, Codex CLI, Windsurf, Generic):**
+
+     ```bash
+     npm run install:client -- <client>          # 설정 스니펫 미리보기(dry-run)
+     npm run install:client -- <client> --write  # .bak 백업 생성 후 자동 병합
+     ```
+
+     지원 대상: `antigravity`, `claude-code`, `claude-desktop`, `cursor`, `codex`, `windsurf`, `generic`. 모든 표준 MCP 클라이언트는 동일한 34개 도구와 표준 MCP `prompts`(`shortcut:<name>`)·`resources`(`chrome://status`, `chrome://tabs`)를 사용하며, Antigravity 전용 UI 도구는 자동 숨김 처리됩니다.
 
 3. **연결 확인.** 확장 프로그램 아이콘을 눌러 사이드 패널을 엽니다. 배지가 **Connected**로 표시되면 됩니다.
+
+### 선택: Chrome → Antigravity 역방향 핸드오프 (Sidecar)
+
+Chrome 사이드 패널에서 **Antigravity에 요청** / **데모를 Antigravity로 보내기** 버튼을 활성화하려면(`agentapi`로 새 Antigravity 대화를 시작하며, 웹 데이터는 신뢰 경계 블록으로 감쌉니다) 옵트인 전역 Sidecar를 설치합니다:
+
+```bash
+npm run install:sidecar
+```
+
+설치 후 Antigravity App → **Automations**에서 **Antigravity in Chrome Handoff**를 활성화하세요. Sidecar가 연결돼 있지 않으면 해당 버튼은 숨겨져 타 MCP 클라이언트 사용 시 UI가 깔끔하게 유지됩니다.
 
 ### 선택: WebSocket 폴백
 
@@ -87,6 +108,7 @@ npm run pairing-key
 | `AGY_CHROME_BINARY` | 자동 실행할 브라우저 실행 파일. |
 | `AGY_CHROME_PORT` | WebSocket 폴백 포트 (기본 `47321`). |
 | `AGY_CHROME_STATE_DIR` | 브리지 상태와 페어링 키 저장 위치 (기본 `~/.antigravity-in-chrome`). |
+| `AGY_CHROME_CONFIRM_DOMAINS` | `hooks.json`의 선택형 `chrome-prod-domain-guard` `PreToolUse` 훅에서 강제 확인(`force_ask`)을 적용할 운영 도메인 목록(쉼표 구분). 호출 인자에 해당 URL이 있거나, 대상 탭이 현재 그 사이트에 있을 때 확인을 요청합니다(탭의 현재 주소는 실행 중인 브리지에서 조회하며, 브리지가 응답하지 않으면 인자에 든 URL만 검사합니다). |
 
 ## 보안
 

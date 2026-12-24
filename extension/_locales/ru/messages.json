@@ -307,5 +307,20 @@
   },
   "summaryResizeWindow": {
     "message": "Изменить размер окна браузера"
+  },
+  "btnAskAntigravity": {
+    "message": "Спросить Antigravity"
+  },
+  "btnSendDemoAntigravity": {
+    "message": "Отправить демо в Antigravity"
+  },
+  "handoffSending": {
+    "message": "Отправка в Antigravity..."
+  },
+  "handoffSent": {
+    "message": "Запущен новый диалог в Antigravity."
+  },
+  "handoffFailed": {
+    "message": "Не удалось запустить диалог в Antigravity."
   }
 }

@@ -8,7 +8,7 @@ import {
 import { CdpInputController, DialogOpenedError, parseModifierMask } from './cdp-input.js';
 import { CdpMonitor } from './cdp-monitor.js';
 import { CONFIG_CATALOG, createRng, getDefaultConfig, validateConfigEntry } from './humanize.js';
-import { PermissionController } from './permissions.js';
+import { PermissionController, isRestrictedTargetUrl } from './permissions.js';
 import { TabGroupManager } from './tab-manager.js';
 
 const NATIVE_HOST_NAME = 'com.antigravity.chrome';
@@ -95,6 +95,48 @@ function detectBrowserName() {
 
 const TIMED_OUT = Symbol('timed-out');
 const POINTER_ACTIONS = new Set(['left_click', 'right_click', 'middle_click', 'double_click', 'triple_click', 'hover']);
+
+/**
+ * One readable line per user action of a recorded demo ("click button "Save" (#save)"), for
+ * the handoff prompt. The acted-on element lives in `anchor`; DOM-mutation entries are noise.
+ */
+export function summarizeDemoBehavior(behavior, limit = 40) {
+  const clip = (v, n) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
+  const target = (anchor) => {
+    if (!anchor) return 'page';
+    const role = clip(anchor.role || anchor.tag || 'element', 30);
+    const name = anchor.name ? ` "${clip(anchor.name, 80)}"` : '';
+    const selector = Array.isArray(anchor.shadowPath) ? anchor.shadowPath.join(' >>> ') : anchor.cssSelector || '';
+    return `${role}${name}${selector ? ` (${clip(selector, 120)})` : ''}`;
+  };
+  const steps = [];
+  let lastUrl = '';
+  for (const b of Array.isArray(behavior) ? behavior : []) {
+    if (steps.length >= limit) break;
+    if (!b || typeof b !== 'object') continue;
+    const type = String(b.type || '');
+    let line = '';
+    if (type === 'navigate') {
+      lastUrl = b.url || lastUrl;
+      line = `navigate to ${clip(b.url, 200)}`;
+    } else if (type === 'click') {
+      line = `${b.button && b.button !== 'left' ? `${b.button}-click` : 'click'} ${target(b.anchor)}`;
+    } else if (type === 'input') {
+      const value = typeof b.value === 'boolean' ? String(b.value) : JSON.stringify(clip(b.value, 60));
+      line = `set ${target(b.anchor)} to ${value}`;
+    } else if (type === 'key') {
+      line = `press ${clip(b.modifiers ? `${b.modifiers}+${b.key}` : b.key, 40)}${b.anchor ? ` on ${target(b.anchor)}` : ''}`;
+    } else {
+      continue; // scroll, mutation_* and other bookkeeping
+    }
+    if (b.url && b.url !== lastUrl && type !== 'navigate') {
+      lastUrl = b.url;
+      line += ` [on ${clip(b.url, 200)}]`;
+    }
+    steps.push(line);
+  }
+  return steps;
+}
 
 export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, imageScaler } = {}) {
   const connectTimeoutMs = timeouts.connectMs ?? CONNECT_TIMEOUT_MS;
@@ -467,6 +509,9 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
   let pairingKey = null; // shared secret for the WebSocket fallback (see `npm run pairing-key`)
   // 'connecting-native' | 'connected-native' | 'authenticating-ws' | 'connected-ws' | 'disconnected'
   let connectionStatus = 'disconnected';
+  let reverseHandoffAvailable = false;
+  const pendingReverseHandoffs = new Map();
+  let nextReverseHandoffId = 1;
 
   const MAX_AUDIT_ACTIONS = 1000;
   const MAX_AUDIT_SEGMENTS = 200;
@@ -670,6 +715,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           }
         : null,
       savedDemosCount: savedDemos.length,
+      reverseHandoffAvailable,
     };
   }
 
@@ -2813,8 +2859,52 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
 
   const activeCommandControllers = new Map();
 
+  function rejectPendingReverseHandoffs(reason) {
+    for (const [id, entry] of [...pendingReverseHandoffs.entries()]) {
+      pendingReverseHandoffs.delete(id);
+      clearTimeout(entry.timer);
+      entry.reject(new Error(reason));
+    }
+  }
+
+  function requestReverseHandoff(payload, timeoutMs = 15_000) {
+    if (!reverseHandoffAvailable) {
+      return Promise.reject(new Error('Antigravity handoff sidecar is not connected.'));
+    }
+    if (!connectionStatus.startsWith('connected')) {
+      return Promise.reject(new Error('Bridge is not connected.'));
+    }
+    const id = `rh_${nextReverseHandoffId++}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (!pendingReverseHandoffs.delete(id)) return;
+        reject(new Error('Antigravity handoff timed out.'));
+      }, timeoutMs);
+      pendingReverseHandoffs.set(id, { resolve, reject, timer });
+      sendBridgePayload({ type: 'reverse_handoff', id, payload });
+    });
+  }
+
   async function onIncomingBridgeMessage(msg) {
     if (!msg) return;
+    if (msg.type === 'hello_ack' || msg.type === 'bridge_capabilities') {
+      const next = Boolean(msg.capabilities?.reverseHandoff);
+      if (next !== reverseHandoffAvailable) {
+        reverseHandoffAvailable = next;
+        broadcastState();
+      }
+      return;
+    }
+    if (msg.type === 'reverse_handoff_ack') {
+      const entry = msg.id !== undefined ? pendingReverseHandoffs.get(msg.id) : null;
+      if (entry) {
+        pendingReverseHandoffs.delete(msg.id);
+        clearTimeout(entry.timer);
+        if (msg.ok) entry.resolve({ ok: true, ...(msg.output ? { output: msg.output } : {}) });
+        else entry.reject(new Error(msg.error || 'Antigravity handoff failed.'));
+      }
+      return;
+    }
     if (msg.type === 'cancel') {
       const controller = msg.id !== undefined ? activeCommandControllers.get(msg.id) : null;
       if (controller && !controller.signal.aborted) {
@@ -2872,6 +2962,8 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       }
     }
     connectionStatus = 'disconnected';
+    reverseHandoffAvailable = false;
+    rejectPendingReverseHandoffs('Bridge disconnected');
   }
 
   function reconnectTransport() {
@@ -2915,6 +3007,8 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           if (nativePort !== port) return;
           nativePort = null;
           connectionStatus = 'disconnected';
+          reverseHandoffAvailable = false;
+          rejectPendingReverseHandoffs('Native bridge disconnected');
           recordDebug({ kind: 'port', message: 'native disconnected' });
           broadcastState();
           connectWebSocketFallback();
@@ -3034,6 +3128,8 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         wsSocket = null;
         wsAuthenticated = false;
         connectionStatus = 'disconnected';
+        reverseHandoffAvailable = false;
+        rejectPendingReverseHandoffs('WebSocket bridge disconnected');
         recordDebug({ kind: 'port', message: 'ws disconnected' });
         broadcastState();
       };
@@ -3256,6 +3352,34 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
             return { ok: true, ...(await stopDemoRecording()) };
           case 'agy:demo-annotate':
             return { ok: true, ...annotateDemoRecording({ text: msg.text, source: msg.source }) };
+          case 'agy:send-to-antigravity': {
+            const kind = msg.kind === 'demo' ? 'demo' : 'tab';
+            const payload = {
+              kind,
+              ...(typeof msg.userNote === 'string' && msg.userNote.trim() ? { userNote: msg.userNote.trim() } : {}),
+            };
+            if (kind === 'demo') {
+              const latest = savedDemos[0];
+              if (!latest) throw new Error('No saved demonstration available.');
+              payload.demoId = latest.id;
+              payload.demoTitle = latest.title || '';
+              payload.demoRecipe = summarizeDemoBehavior(latest.behavior, 40);
+            } else {
+              const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+              if (!active) throw new Error('No active tab found.');
+              if (isRestrictedTargetUrl(active.url)) {
+                throw new Error('Restricted browser pages cannot be sent to Antigravity.');
+              }
+              if (permissions.isUrlBlocked(active.url)) {
+                throw new Error('Blocked sites cannot be sent to Antigravity.');
+              }
+              await tabManager.attachTab(active.id);
+              payload.tabId = active.id;
+              payload.title = active.title || '';
+              payload.url = active.url || '';
+            }
+            return requestReverseHandoff(payload);
+          }
           case 'agy:set-port':
             {
               const port = Number(msg.wsPort);

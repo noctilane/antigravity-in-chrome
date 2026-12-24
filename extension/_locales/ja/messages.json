@@ -307,5 +307,20 @@
   },
   "summaryResizeWindow": {
     "message": "ブラウザウィンドウのサイズ変更"
+  },
+  "btnAskAntigravity": {
+    "message": "Antigravityに依頼"
+  },
+  "btnSendDemoAntigravity": {
+    "message": "デモをAntigravityへ送信"
+  },
+  "handoffSending": {
+    "message": "Antigravityへ送信中..."
+  },
+  "handoffSent": {
+    "message": "新しいAntigravity会話を開始しました。"
+  },
+  "handoffFailed": {
+    "message": "Antigravity会話を開始できませんでした。"
   }
 }

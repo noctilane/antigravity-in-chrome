@@ -2,11 +2,24 @@
   "name": "antigravity-in-chrome",
   "displayName": "Antigravity in Chrome",
   "version": "0.2.0",
-  "description": "Control and inspect your live Chrome session from Antigravity with tab groups, accessibility refs, console and network logs, GIF recording, and side panel approvals.",
+  "description": "Control and inspect your live Chromium browser with tab-group isolation, Shadow DOM/iframe refs, network redaction, MCP Apps views, and side-panel approvals.",
   "logo": "assets/logo.svg",
   "author": {
-    "name": "Noctilane"
+    "name": "Noctilane",
+    "url": "https://github.com/noctilane"
   },
+  "homepage": "https://noctilane.github.io/antigravity-in-chrome/",
+  "repository": "https://github.com/noctilane/antigravity-in-chrome",
+  "license": "MIT",
+  "keywords": [
+    "chrome",
+    "chromium",
+    "browser",
+    "automation",
+    "mcp",
+    "qa",
+    "debugging"
+  ],
   "suggestedPrompts": [
     "Inspect my attached Chrome tab and summarize any console or network errors",
     "Read the current form on my Chrome tab and fill out the fields",

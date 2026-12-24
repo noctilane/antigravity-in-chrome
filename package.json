@@ -26,10 +26,12 @@
     "scripts/",
     "extension/",
     "skills/",
+    "agents/",
     "rules/",
     "assets/",
     "plugin.json",
     "mcp_config.json",
+    "hooks.json",
     "README*.md",
     "LICENSE"
   ],
@@ -46,6 +48,8 @@
     "test:coverage": "node --test --test-concurrency=1 --experimental-test-coverage test/*.test.mjs",
     "install:host": "node ./scripts/install-host.mjs",
     "install:plugin": "node ./scripts/install-plugin.mjs",
+    "install:client": "node ./scripts/install-client.mjs",
+    "install:sidecar": "node ./scripts/install-sidecar.mjs",
     "pairing-key": "node ./scripts/pairing-key.mjs",
     "doctor": "node ./scripts/doctor.mjs"
   }
