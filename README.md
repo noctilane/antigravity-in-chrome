@@ -48,12 +48,13 @@ Paste the printed key into the side panel under **Bridge Pairing** and click **P
 
 1. Ask Antigravity to do something in Chrome. It calls `tabs_context` first, which opens a tab in the Antigravity group if there is none.
 2. To hand over a tab you already have open, click **+ Attach Current Tab** in the side panel.
-3. Pick a permission mode in the side panel:
-   - **Ask**: approve every action that changes a page.
-   - **Auto**: actions inside the tab group run without prompts.
-   - **Autonomous**: no prompts.
-4. To teach a workflow by demonstration, click **Record Demo** in the side panel (hold `Alt` while clicking to demonstrate a button without firing it, and add spoken or typed notes), then ask Antigravity to inspect `demo_recorder`.
-5. Click **Stop** in the side panel or on the page overlay to halt the agent. Every command is refused until you click **Resume** in the side panel.
+3. Pick a permission mode and manage **Allowed / Blocked Sites** in the side panel:
+   - **Ask**: approve every action that changes a page (except allowed sites).
+   - **Auto**: browsing, clicks, and typing run automatically inside the tab group; page JS (`javascript_tool`), local file uploads (`upload_image`), and accepting dialogs (`handle_dialog`) ask for approval unless the site is allowed.
+   - **Autonomous**: skip all confirmation prompts on attached tabs (restricted browser URLs and blocked sites — including their subdomains — remain blocked).
+4. Run `npm run doctor` (or `npm run doctor -- --json`) anytime to verify Node version, manifest parity, Native Messaging registration, plugin link, and live bridge connectivity.
+5. To teach a workflow by demonstration, click **Record Demo** in the side panel (hold `Alt` while clicking to demonstrate a button without firing it, and add spoken or typed notes), then ask Antigravity to inspect `demo_recorder`.
+6. Click **Stop** in the side panel or on the page overlay to halt the agent. Every command is refused until you click **Resume** in the side panel.
 
 ## Tools (34 MCP Tools)
 
