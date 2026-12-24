@@ -411,6 +411,9 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
   let pairingKey = null; // shared secret for the WebSocket fallback (see `npm run pairing-key`)
   // 'connecting-native' | 'connected-native' | 'authenticating-ws' | 'connected-ws' | 'disconnected'
   let connectionStatus = 'disconnected';
+  let reverseHandoffAvailable = false;
+  const pendingReverseHandoffs = new Map();
+  let nextReverseHandoffId = 1;
 
   const MAX_AUDIT_ACTIONS = 1000;
   const MAX_AUDIT_SEGMENTS = 200;
@@ -614,6 +617,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           }
         : null,
       savedDemosCount: savedDemos.length,
+      reverseHandoffAvailable,
     };
   }
 
@@ -2734,8 +2738,52 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
 
   const activeCommandControllers = new Map();
 
+  function rejectPendingReverseHandoffs(reason) {
+    for (const [id, entry] of [...pendingReverseHandoffs.entries()]) {
+      pendingReverseHandoffs.delete(id);
+      clearTimeout(entry.timer);
+      entry.reject(new Error(reason));
+    }
+  }
+
+  function requestReverseHandoff(payload, timeoutMs = 15_000) {
+    if (!reverseHandoffAvailable) {
+      return Promise.reject(new Error('Antigravity handoff sidecar is not connected.'));
+    }
+    if (!connectionStatus.startsWith('connected')) {
+      return Promise.reject(new Error('Bridge is not connected.'));
+    }
+    const id = `rh_${nextReverseHandoffId++}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (!pendingReverseHandoffs.delete(id)) return;
+        reject(new Error('Antigravity handoff timed out.'));
+      }, timeoutMs);
+      pendingReverseHandoffs.set(id, { resolve, reject, timer });
+      sendBridgePayload({ type: 'reverse_handoff', id, payload });
+    });
+  }
+
   async function onIncomingBridgeMessage(msg) {
     if (!msg) return;
+    if (msg.type === 'hello_ack' || msg.type === 'bridge_capabilities') {
+      const next = Boolean(msg.capabilities?.reverseHandoff);
+      if (next !== reverseHandoffAvailable) {
+        reverseHandoffAvailable = next;
+        broadcastState();
+      }
+      return;
+    }
+    if (msg.type === 'reverse_handoff_ack') {
+      const entry = msg.id !== undefined ? pendingReverseHandoffs.get(msg.id) : null;
+      if (entry) {
+        pendingReverseHandoffs.delete(msg.id);
+        clearTimeout(entry.timer);
+        if (msg.ok) entry.resolve({ ok: true, ...(msg.output ? { output: msg.output } : {}) });
+        else entry.reject(new Error(msg.error || 'Antigravity handoff failed.'));
+      }
+      return;
+    }
     if (msg.type === 'cancel') {
       const controller = msg.id !== undefined ? activeCommandControllers.get(msg.id) : null;
       if (controller && !controller.signal.aborted) {
@@ -2793,6 +2841,8 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       }
     }
     connectionStatus = 'disconnected';
+    reverseHandoffAvailable = false;
+    rejectPendingReverseHandoffs('Bridge disconnected');
   }
 
   function reconnectTransport() {
@@ -2836,6 +2886,8 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           if (nativePort !== port) return;
           nativePort = null;
           connectionStatus = 'disconnected';
+          reverseHandoffAvailable = false;
+          rejectPendingReverseHandoffs('Native bridge disconnected');
           recordDebug({ kind: 'port', message: 'native disconnected' });
           broadcastState();
           connectWebSocketFallback();
@@ -2955,6 +3007,8 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         wsSocket = null;
         wsAuthenticated = false;
         connectionStatus = 'disconnected';
+        reverseHandoffAvailable = false;
+        rejectPendingReverseHandoffs('WebSocket bridge disconnected');
         recordDebug({ kind: 'port', message: 'ws disconnected' });
         broadcastState();
       };
@@ -3177,6 +3231,32 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
             return { ok: true, ...(await stopDemoRecording()) };
           case 'agy:demo-annotate':
             return { ok: true, ...annotateDemoRecording({ text: msg.text, source: msg.source }) };
+          case 'agy:send-to-antigravity': {
+            const kind = msg.kind === 'demo' ? 'demo' : 'tab';
+            const payload = {
+              kind,
+              ...(typeof msg.userNote === 'string' && msg.userNote.trim() ? { userNote: msg.userNote.trim() } : {}),
+            };
+            if (kind === 'demo') {
+              const latest = savedDemos[0];
+              if (!latest) throw new Error('No saved demonstration available.');
+              payload.demoId = latest.id;
+              payload.demoTitle = latest.title || '';
+              payload.demoRecipe = (latest.behavior || []).slice(0, 40).map((b) => {
+                const desc = [b.type, b.label || b.selector || b.url].filter(Boolean).join(' ');
+                return desc || 'action';
+              });
+            } else {
+              const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+              if (active) {
+                await tabManager.attachTab(active.id).catch(() => {});
+                payload.tabId = active.id;
+                payload.title = active.title || '';
+                payload.url = active.url || '';
+              }
+            }
+            return requestReverseHandoff(payload);
+          }
           case 'agy:set-port':
             {
               const port = Number(msg.wsPort);

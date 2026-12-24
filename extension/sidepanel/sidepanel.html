@@ -27,9 +27,13 @@
       <section class="card">
         <div class="row-between">
           <h2 data-i18n="tabGroupHeading">Antigravity Tab Group</h2>
-          <button id="attach-tab-btn" class="btn btn-primary" type="button" data-i18n="btnAttachTab">+ Attach Current Tab</button>
+          <div class="topbar-actions">
+            <button id="ask-antigravity-btn" class="btn btn-secondary hidden" type="button" data-i18n="btnAskAntigravity">Ask Antigravity</button>
+            <button id="attach-tab-btn" class="btn btn-primary" type="button" data-i18n="btnAttachTab">+ Attach Current Tab</button>
+          </div>
         </div>
         <p class="hint" data-i18n="tabGroupHint">Antigravity only reads and interacts with tabs inside the blue Antigravity tab group.</p>
+        <p id="handoff-status" class="hint hidden"></p>
         <ul id="tabs-list" class="item-list"></ul>
       </section>
 
@@ -80,6 +84,7 @@
           <button class="btn btn-secondary" type="submit" data-i18n="btnAddNote">Add Note</button>
         </form>
         <p id="demo-status" class="hint"></p>
+        <button id="send-demo-agy-btn" class="btn btn-secondary hidden" type="button" data-i18n="btnSendDemoAntigravity">Send Demo to Antigravity</button>
       </section>
 
       <section class="card">

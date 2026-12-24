@@ -307,5 +307,20 @@
   },
   "summaryResizeWindow": {
     "message": "브라우저 창 크기 조정"
+  },
+  "btnAskAntigravity": {
+    "message": "Antigravity에 요청"
+  },
+  "btnSendDemoAntigravity": {
+    "message": "데모를 Antigravity로 보내기"
+  },
+  "handoffSending": {
+    "message": "Antigravity로 전송 중..."
+  },
+  "handoffSent": {
+    "message": "새 Antigravity 대화를 시작했습니다."
+  },
+  "handoffFailed": {
+    "message": "Antigravity 대화를 시작하지 못했습니다."
   }
 }

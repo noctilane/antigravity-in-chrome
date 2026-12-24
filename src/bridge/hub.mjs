@@ -100,9 +100,12 @@ export class BridgeHub extends EventEmitter {
     this._tcpServer = null;
     this._heartbeatTimer = null;
     this._extensionConns = new Map();
+    this._sidecarConns = new Set();
+    this._pendingHandoffs = new Map();
     this._activeBrowserId = null;
     this._nextConnId = 1;
     this._nextReqId = 1;
+    this._nextHandoffId = 1;
     this._pending = new Map();
     this._startedAt = Date.now();
     this._closed = false;
@@ -294,6 +297,8 @@ export class BridgeHub extends EventEmitter {
         ok: true,
         pid: process.pid,
         extensionConnected: this.isExtensionConnected,
+        browserCount: this._extensionConns.size,
+        reverseHandoffAvailable: this._sidecarConns.size > 0,
         extensionMeta: this._extensionMeta,
         uptimeMs: Date.now() - this._startedAt,
       });
@@ -430,7 +435,23 @@ export class BridgeHub extends EventEmitter {
       return;
     }
 
+    const role = String(req.headers['x-agy-role'] || '').toLowerCase();
     const isNativeHost = this._isNativeHostToken(req);
+
+    if (role === 'sidecar') {
+      if (req.headers.origin || !isNativeHost) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      const conn = upgradeToWebSocket(req, socket, head, {
+        verifyOrigin: () => true,
+      });
+      if (!conn) return;
+      this._attachSidecarConnection(conn);
+      return;
+    }
+
     const conn = upgradeToWebSocket(req, socket, head, {
       verifyOrigin: (origin) => isNativeHost || this.allowedExtensionOrigins.has(origin),
     });
@@ -441,6 +462,110 @@ export class BridgeHub extends EventEmitter {
       return;
     }
     this._authenticateExtensionConnection(conn, req.headers.origin);
+  }
+
+  _broadcastBridgeCapabilities() {
+    const capabilities = { reverseHandoff: this._sidecarConns.size > 0 };
+    for (const entry of this._extensionConns.values()) {
+      if (entry.conn.readyState === 1) {
+        try {
+          entry.conn.send({ type: 'bridge_capabilities', capabilities });
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  _attachSidecarConnection(conn) {
+    const hadSidecar = this._sidecarConns.size > 0;
+    this._sidecarConns.add(conn);
+    conn.send({ type: 'sidecar_ack', serverPid: process.pid });
+    if (!hadSidecar) {
+      this._broadcastBridgeCapabilities();
+    }
+    this.emit('sidecar:connected');
+
+    conn.on('message', (raw) => {
+      let msg;
+      try {
+        msg = typeof raw === 'string' ? JSON.parse(raw) : JSON.parse(raw.toString('utf8'));
+      } catch {
+        return;
+      }
+      if (msg.type === 'ping') {
+        conn.send({ type: 'pong', ts: Date.now() });
+        return;
+      }
+      if (msg.type === 'reverse_handoff_ack' && msg.id !== undefined && this._pendingHandoffs.has(msg.id)) {
+        const entry = this._pendingHandoffs.get(msg.id);
+        this._pendingHandoffs.delete(msg.id);
+        clearTimeout(entry.timer);
+        if (entry.sourceConn.readyState === 1) {
+          entry.sourceConn.send({
+            type: 'reverse_handoff_ack',
+            id: entry.originalId,
+            ok: Boolean(msg.ok),
+            ...(msg.output ? { output: msg.output } : {}),
+            ...(msg.error ? { error: msg.error } : {}),
+          });
+        }
+      }
+    });
+
+    conn.on('close', () => {
+      if (!this._sidecarConns.delete(conn)) return;
+      for (const [id, entry] of [...this._pendingHandoffs.entries()]) {
+        if (entry.sidecarConn === conn) {
+          this._pendingHandoffs.delete(id);
+          clearTimeout(entry.timer);
+          if (entry.sourceConn.readyState === 1) {
+            entry.sourceConn.send({
+              type: 'reverse_handoff_ack',
+              id: entry.originalId,
+              ok: false,
+              error: 'Antigravity handoff sidecar disconnected.',
+            });
+          }
+        }
+      }
+      if (this._sidecarConns.size === 0) {
+        this._broadcastBridgeCapabilities();
+        this.emit('sidecar:disconnected');
+      }
+    });
+  }
+
+  _forwardReverseHandoff(sourceConn, originalId, payload) {
+    const sidecarConn = [...this._sidecarConns].find((c) => c.readyState === 1);
+    if (!sidecarConn) {
+      sourceConn.send({
+        type: 'reverse_handoff_ack',
+        id: originalId,
+        ok: false,
+        error: 'Antigravity handoff sidecar is not connected.',
+      });
+      return;
+    }
+    const hubId = `handoff_${this._nextHandoffId++}`;
+    const timer = setTimeout(() => {
+      if (!this._pendingHandoffs.delete(hubId)) return;
+      if (sourceConn.readyState === 1) {
+        sourceConn.send({
+          type: 'reverse_handoff_ack',
+          id: originalId,
+          ok: false,
+          error: 'Antigravity handoff timed out.',
+        });
+      }
+    }, 15_000);
+    if (this.unrefTimers) timer.unref();
+    this._pendingHandoffs.set(hubId, { sourceConn, sidecarConn, originalId, timer });
+    sidecarConn.send({
+      type: 'reverse_handoff',
+      id: hubId,
+      payload: payload && typeof payload === 'object' ? payload : {},
+    });
   }
 
   /**
@@ -574,12 +699,21 @@ export class BridgeHub extends EventEmitter {
             }
           }
         }
-        conn.send({ type: 'hello_ack', serverPid: process.pid });
+        conn.send({
+          type: 'hello_ack',
+          serverPid: process.pid,
+          capabilities: { reverseHandoff: this._sidecarConns.size > 0 },
+        });
         return;
       }
 
       if (msg.type === 'ping') {
         conn.send({ type: 'pong', ts: Date.now() });
+        return;
+      }
+
+      if (msg.type === 'reverse_handoff') {
+        this._forwardReverseHandoff(conn, msg.id, msg.payload);
         return;
       }
 
@@ -728,6 +862,19 @@ export class BridgeHub extends EventEmitter {
     this._closed = true;
     if (this._heartbeatTimer) clearInterval(this._heartbeatTimer);
     this._rejectAllPending('Bridge hub shutting down');
+    for (const [, entry] of this._pendingHandoffs.entries()) {
+      clearTimeout(entry.timer);
+    }
+    this._pendingHandoffs.clear();
+    for (const conn of this._sidecarConns) {
+      try {
+        conn.close(1001, 'Server shutting down');
+      } catch {
+        // ignore
+      }
+      conn.socket?.destroy();
+    }
+    this._sidecarConns.clear();
     for (const conn of this._pendingAuthConns) {
       try {
         conn.close(1001, 'Server shutting down');
