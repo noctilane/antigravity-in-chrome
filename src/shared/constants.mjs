@@ -27,6 +27,7 @@ export const READ_ONLY_TOOLS = new Set([
   'debug',
   'debug_timings',
   'get_config',
+  'wait_for',
   'update_plan',
   'switch_browser',
 ]);

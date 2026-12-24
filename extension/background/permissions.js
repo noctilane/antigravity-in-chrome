@@ -9,6 +9,7 @@ const READ_ONLY_METHODS = new Set([
   'debug',
   'debug_timings',
   'get_config',
+  'wait_for',
 ]);
 
 const CONFIG_METHODS = new Set(['set_config', 'audit_replay', 'demo_recorder']);

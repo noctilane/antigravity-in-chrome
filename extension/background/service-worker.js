@@ -1247,6 +1247,122 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         case 'read_network_requests':
           result = await readMonitored('network', params);
           break;
+        case 'wait_for': {
+          const {
+            tabId,
+            text,
+            text_gone,
+            selector,
+            url_includes,
+            network_idle = false,
+            idle_ms = 500,
+            timeout_ms = 10_000,
+            poll_ms = 120,
+          } = params;
+          if (!text && !text_gone && !selector && !url_includes && !network_idle) {
+            throw new Error('wait_for requires at least one condition: text, text_gone, selector, url_includes, or network_idle');
+          }
+          const maxWait = Math.min(60_000, Math.max(100, Number(timeout_ms) || 10_000));
+          const stepMs = Math.min(1000, Math.max(50, Number(poll_ms) || 120));
+          const requiredIdleMs = Math.min(10_000, Math.max(100, Number(idle_ms) || 500));
+          if (network_idle && !cdpMonitor.isMonitoring(tabId)) {
+            await cdpMonitor.ensure(tabId).catch(() => {});
+          }
+          const deadline = Date.now() + maxWait;
+          const waitStart = Date.now();
+          let idleSince = null;
+          let lastState = {};
+          let satisfied = false;
+
+          while (Date.now() <= deadline) {
+            if (stoppedByUser) throw new Error('Stopped by user during wait_for');
+            const tab = await chrome.tabs.get(tabId).catch(() => null);
+            const currentUrl = tab?.url || '';
+            const urlOk = !url_includes || currentUrl.includes(String(url_includes));
+
+            let domOk = true;
+            let domInfo = {};
+            if (text || text_gone || selector) {
+              try {
+                domInfo =
+                  (await execInContent(
+                    tabId,
+                    (cond) => {
+                      const bodyText = document.body?.innerText || document.body?.textContent || '';
+                      const hasText = !cond.text || bodyText.includes(cond.text);
+                      const goneOk = !cond.text_gone || !bodyText.includes(cond.text_gone);
+                      let hasSel = true;
+                      if (cond.selector) {
+                        const findDeep = (root, sel) => {
+                          if (!root) return null;
+                          try {
+                            const hit = root.querySelector?.(sel);
+                            if (hit) return hit;
+                          } catch {
+                            return null;
+                          }
+                          for (const el of root.querySelectorAll?.('*') || []) {
+                            if (el.shadowRoot) {
+                              const nested = findDeep(el.shadowRoot, sel);
+                              if (nested) return nested;
+                            }
+                          }
+                          return null;
+                        };
+                        hasSel = Boolean(findDeep(document, cond.selector));
+                      }
+                      return { hasText, goneOk, hasSel, ok: hasText && goneOk && hasSel };
+                    },
+                    [{ text, text_gone, selector }],
+                    'ISOLATED',
+                    { timeoutMs: 2000 },
+                  )) || { ok: false };
+                domOk = Boolean(domInfo.ok);
+              } catch (err) {
+                if (err?.dialog) throw err;
+                domOk = false;
+              }
+            }
+
+            let netOk = true;
+            let inFlight = 0;
+            if (network_idle) {
+              inFlight = cdpMonitor.getInFlightCount(tabId);
+              if (inFlight === 0) {
+                idleSince ??= Date.now();
+                netOk = Date.now() - idleSince >= requiredIdleMs;
+              } else {
+                idleSince = null;
+                netOk = false;
+              }
+            }
+
+            lastState = {
+              url: currentUrl,
+              urlOk,
+              ...(text ? { textFound: Boolean(domInfo.hasText) } : {}),
+              ...(text_gone ? { textGone: Boolean(domInfo.goneOk) } : {}),
+              ...(selector ? { selectorFound: Boolean(domInfo.hasSel) } : {}),
+              ...(network_idle ? { inFlight, networkIdle: netOk } : {}),
+            };
+
+            if (urlOk && domOk && netOk) {
+              satisfied = true;
+              break;
+            }
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) break;
+            await new Promise((r) => setTimeout(r, Math.min(stepMs, remaining)));
+          }
+
+          result = {
+            satisfied,
+            elapsedMs: Date.now() - waitStart,
+            ...lastState,
+            ...(!satisfied ? { timedOut: true, timeoutMs: maxWait } : {}),
+          };
+          break;
+        }
         case 'upload_image': {
           const { frameId: upFrameId, innerRef: upInnerRef } = params.ref
             ? parseFrameRef(params.ref)

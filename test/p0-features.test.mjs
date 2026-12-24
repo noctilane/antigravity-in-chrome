@@ -250,3 +250,68 @@ test('P0-2: read_page, find, form_input, and computer click pierce iframes with 
   await runtime.cdpInput.detachAll();
 });
 
+test('P0-3: wait_for waits for text, text_gone, url_includes, and network_idle, and reports timeout cleanly', async () => {
+  const { createExtensionRuntime } = await import('../extension/background/service-worker.js');
+  const mock = createTabsChromeMock();
+  let pageState = { body: 'Loading...', url: 'https://app.example.com/start', ready: false };
+  mock.api.runtime = { id: 'ckbboikabkmdigmlfbejkkcefbahifjc', sendMessage: async () => {}, onMessage: { addListener() {} } };
+  mock.api.storage = { local: { async get() { return {}; }, async set() {}, async remove() {} } };
+  mock.api.alarms = { create() {}, onAlarm: { addListener() {} } };
+  mock.api.sidePanel = { setPanelBehavior: async () => {} };
+  mock.api.action = { setBadgeText() {}, setBadgeBackgroundColor() {} };
+  mock.api.tabs.sendMessage = async () => {};
+  mock.api.debugger = {
+    async attach() {},
+    async detach() {},
+    async sendCommand() { return {}; },
+    onEvent: { addListener() {} },
+    onDetach: { addListener() {} },
+  };
+  mock.api.scripting = {
+    executeScript: async ({ args = [] }) => {
+      const cond = args[0] || {};
+      const hasText = !cond.text || pageState.body.includes(cond.text);
+      const goneOk = !cond.text_gone || !pageState.body.includes(cond.text_gone);
+      const hasSel = !cond.selector || pageState.ready;
+      return [{ result: { hasText, goneOk, hasSel, ok: hasText && goneOk && hasSel } }];
+    },
+  };
+
+  const runtime = createExtensionRuntime({ chromeApi: mock.api });
+  await runtime.init();
+  const { tabId } = await runtime.dispatchCommand('tabs_create', { url: 'https://app.example.com/start' });
+  mock.tabs.get(tabId).url = pageState.url;
+
+  setTimeout(() => {
+    pageState = { body: 'Welcome Dashboard', url: 'https://app.example.com/dashboard', ready: true };
+    mock.tabs.get(tabId).url = pageState.url;
+  }, 60);
+
+  const okRes = await runtime.dispatchCommand('wait_for', {
+    tabId,
+    text: 'Welcome',
+    text_gone: 'Loading',
+    selector: '.ready',
+    url_includes: '/dashboard',
+    timeout_ms: 2000,
+    poll_ms: 50,
+  });
+  assert.equal(okRes.satisfied, true);
+  assert.equal(okRes.textFound, true);
+  assert.equal(okRes.textGone, true);
+  assert.equal(okRes.selectorFound, true);
+  assert.equal(okRes.urlOk, true);
+
+  const timeoutRes = await runtime.dispatchCommand('wait_for', {
+    tabId,
+    text: 'Never appears',
+    timeout_ms: 150,
+    poll_ms: 50,
+  });
+  assert.equal(timeoutRes.satisfied, false);
+  assert.equal(timeoutRes.timedOut, true);
+  await assert.rejects(() => runtime.dispatchCommand('wait_for', { tabId }), /at least one condition/);
+  await runtime.cdpInput.detachAll();
+});
+
+

@@ -676,6 +676,26 @@ export const TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    name: 'wait_for',
+    description:
+      'Wait for one or more dynamic page conditions (text appearance, text disappearance, CSS selector matching including open Shadow DOM, URL substring, or network idle) and return immediately once satisfied.',
+    inputSchema: {
+      type: 'object',
+      required: ['tabId'],
+      properties: {
+        tabId: { type: 'number', description: 'Target Chrome tabId.' },
+        text: { type: 'string', description: 'Substring that must appear in visible page text.' },
+        text_gone: { type: 'string', description: 'Substring that must disappear from visible page text.' },
+        selector: { type: 'string', description: 'CSS selector that must exist (pierces open Shadow DOM).' },
+        url_includes: { type: 'string', description: 'Substring that must be present in the tab URL.' },
+        network_idle: { type: 'boolean', description: 'Wait until no CDP network requests are in flight.' },
+        idle_ms: { type: 'number', description: 'Quiet window required for network_idle in ms (default 500).' },
+        timeout_ms: { type: 'number', description: 'Maximum time to wait in ms (default 10000, max 60000).' },
+        poll_ms: { type: 'number', description: 'Polling interval in ms (default 120).' },
+      },
+    },
+  },
 ];
 
 // Compact JSON: pretty-printing costs the model 30-50% more tokens for the same data.

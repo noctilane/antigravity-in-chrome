@@ -63,6 +63,10 @@ export class CdpMonitor {
     return Boolean(this._tabs.get(tabId)?.active);
   }
 
+  getInFlightCount(tabId) {
+    return this._tabs.get(tabId)?.requests?.size ?? 0;
+  }
+
   /** Attaches the debugger (kept attached while monitoring) and enables capture domains. */
   ensure(tabId) {
     if (this._tabs.get(tabId)?.active) return Promise.resolve(this._tabs.get(tabId));
