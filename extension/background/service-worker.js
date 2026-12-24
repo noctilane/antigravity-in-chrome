@@ -960,6 +960,29 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
 
     if (action === 'screenshot' || action === 'zoom') {
       const annotate = action === 'screenshot' && Boolean(params.annotate_refs);
+      const fullPage = action === 'screenshot' && Boolean(params.full_page) && !params.ref;
+      let clipRegion = action === 'zoom' ? params.region : undefined;
+      if (action === 'screenshot' && params.ref) {
+        const { frameId, innerRef } = parseFrameRef(params.ref);
+        const located = await callAgent(tabId, 'locatePoint', { ref: innerRef }, { frameId });
+        if (!located?.rect || located.found === false) {
+          throw new Error(`Element "${params.ref}" not found for screenshot`);
+        }
+        let offX = 0;
+        let offY = 0;
+        if (frameId !== 0) {
+          const offset = await getFrameOffset(tabId, frameId, located.frameUrl || '');
+          if (offset.resolved) {
+            offX = offset.x;
+            offY = offset.y;
+          }
+        }
+        const x0 = Math.max(0, Math.floor(located.rect.x + offX));
+        const y0 = Math.max(0, Math.floor(located.rect.y + offY));
+        const x1 = Math.max(x0 + 1, Math.ceil(located.rect.x + offX + located.rect.width));
+        const y1 = Math.max(y0 + 1, Math.ceil(located.rect.y + offY + located.rect.height));
+        clipRegion = [x0, y0, x1, y1];
+      }
       let refLegend;
       return withOverlaySuspended(tabId, { hide: true }, async () => {
         if (annotate) {
@@ -970,7 +993,8 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         }
         try {
           const shot = await cdpInput.captureScreenshot(tabId, {
-            region: action === 'zoom' ? params.region : undefined,
+            region: clipRegion,
+            fullPage,
             format: params.format || 'jpeg',
             quality: params.quality ?? 78,
             getCssViewport: () => getCssViewport(tabId),

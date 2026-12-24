@@ -771,7 +771,7 @@ export class CdpInputController {
    * straight to click/scroll (CDP input is CSS px; captureVisibleTab is device px, 2x on Retina).
    * `getCssViewport` should resolve { width, height } of the page viewport in CSS px.
    */
-  async captureScreenshot(tabId, { region, getCssViewport, format = 'png', quality = 78 } = {}) {
+  async captureScreenshot(tabId, { region, fullPage = false, getCssViewport, format = 'png', quality = 78 } = {}) {
     const useJpeg = format === 'jpeg';
     const clampedQuality = Math.min(100, Math.max(10, Math.round(Number(quality) || 78)));
     const tab = await this.chrome.tabs.get(tabId);
@@ -783,6 +783,38 @@ export class CdpInputController {
     const css = (await getCssViewport?.().catch(() => null)) || null;
     const viewportWidth = css?.width || tab.width || 1280;
     const viewportHeight = css?.height || tab.height || 800;
+
+    if (fullPage && this.chrome.debugger) {
+      const MAX_FULL_WIDTH = 4096;
+      const MAX_FULL_HEIGHT = 16000;
+      const metrics = await this.sendCdp(tabId, 'Page.getLayoutMetrics').catch(() => null);
+      const rawW = metrics?.cssContentSize?.width ?? metrics?.contentSize?.width ?? viewportWidth;
+      const rawH = metrics?.cssContentSize?.height ?? metrics?.contentSize?.height ?? viewportHeight;
+      const clipW = Math.min(MAX_FULL_WIDTH, Math.max(1, Math.round(rawW)));
+      const clipH = Math.min(MAX_FULL_HEIGHT, Math.max(1, Math.round(rawH)));
+      const shot = await this.sendCdp(tabId, 'Page.captureScreenshot', {
+        format: useJpeg ? 'jpeg' : 'png',
+        ...(useJpeg ? { quality: clampedQuality } : {}),
+        captureBeyondViewport: true,
+        clip: { x: 0, y: 0, width: clipW, height: clipH, scale: 1 },
+      });
+      if (typeof shot?.data !== 'string' || !shot.data) {
+        throw new Error('Full-page capture returned empty screenshot');
+      }
+      const mimeType = useJpeg ? 'image/jpeg' : 'image/png';
+      const size = imageSize(shot.data, mimeType);
+      return {
+        base64Data: shot.data,
+        mimeType,
+        viewportWidth,
+        viewportHeight,
+        fullPage: true,
+        truncated: rawH > MAX_FULL_HEIGHT || rawW > MAX_FULL_WIDTH,
+        imageWidth: size?.width,
+        imageHeight: size?.height,
+        coordinateScale: size ? Math.round((size.width / clipW) * 1000) / 1000 : 1,
+      };
+    }
 
     if (Array.isArray(region) && region.length === 4 && this.chrome.debugger) {
       const [x0, y0, x1, y1] = region;

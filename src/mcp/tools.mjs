@@ -275,6 +275,10 @@ export const TOOL_DEFINITIONS = [
           type: 'boolean',
           description: 'If true on action="screenshot", draws temporary numbered [N] badges over visible interactive elements, removes them after capture, and returns a refLegend map.',
         },
+        full_page: {
+          type: 'boolean',
+          description: 'If true on action="screenshot", captures the full scrollable page beyond the viewport (capped at 4096x16000 px).',
+        },
       },
     },
   },
@@ -1174,6 +1178,9 @@ export async function executeMcpTool(
           imageWidth: result.imageWidth,
           imageHeight: result.imageHeight,
           coordinateScale: result.coordinateScale,
+          ...(result.fullPage ? { fullPage: true } : {}),
+          ...(result.truncated ? { truncated: true } : {}),
+          ...(args.action === 'screenshot' && args.ref ? { ref: args.ref } : {}),
           ...(result.refLegend ? { refLegend: result.refLegend } : {}),
           note:
             result.coordinateScale && result.coordinateScale !== 1

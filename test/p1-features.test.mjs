@@ -314,4 +314,65 @@ test('P1-7: getActionSnapshot reports scroll reach and performComputerInput atta
   await rt.cdpInput.detachAll();
 });
 
+test('P1-8: computer screenshot supports full_page (capped at 16000px) and element ref clipping', async () => {
+  const { createExtensionRuntime } = await import('../extension/background/service-worker.js');
+  const fakePng = Buffer.from('89504e470d0a1a0a0000000d4948445200000064000000640806000000', 'hex').toString('base64');
+  const cdpCalls = [];
+  const tabs = new Map([[10, { id: 10, url: 'https://example.com/long', groupId: 5, windowId: 1, status: 'complete', active: true }]]);
+  const api = {
+    runtime: { id: 'ckbboikabkmdigmlfbejkkcefbahifjc', sendMessage: async () => {}, onMessage: { addListener() {} } },
+    storage: { local: { async get() { return {}; }, async set() {}, async remove() {} } },
+    alarms: { create() {}, onAlarm: { addListener() {} } },
+    sidePanel: { setPanelBehavior: async () => {} },
+    action: { setBadgeText() {}, setBadgeBackgroundColor() {} },
+    tabGroups: { async get(id) { return { id, title: 'Antigravity' }; }, async query() { return [{ id: 5, title: 'Antigravity' }]; }, async update() {} },
+    windows: { async get() { return { id: 1, type: 'normal' }; }, async update() {} },
+    tabs: {
+      async get(id) { return tabs.get(id); },
+      async query() { return [...tabs.values()]; },
+      async sendMessage() {},
+      onCreated: { addListener() {} },
+      onRemoved: { addListener() {} },
+      onUpdated: { addListener() {}, removeListener() {} },
+    },
+    debugger: {
+      async attach() {},
+      async detach() {},
+      async sendCommand(_t, method, params = {}) {
+        cdpCalls.push({ method, params });
+        if (method === 'Page.getLayoutMetrics') {
+          return { cssContentSize: { width: 1280, height: 22000 }, cssVisualViewport: { pageX: 0, pageY: 500 } };
+        }
+        if (method === 'Page.captureScreenshot') return { data: fakePng };
+        return {};
+      },
+      onEvent: { addListener() {} },
+      onDetach: { addListener() {} },
+    },
+    scripting: {
+      executeScript: async ({ args = [] }) => {
+        const [fn] = args;
+        if (fn === 'locatePoint') {
+          return [{ result: { value: { found: true, x: 150, y: 80, rect: { x: 100, y: 40, width: 100, height: 80 } } } }];
+        }
+        return [{ result: { width: 1280, height: 800 } }];
+      },
+    },
+  };
+  const rt = createExtensionRuntime({ chromeApi: api });
+  await rt.init();
 
+  const fullShot = await rt.dispatchCommand('computer', { tabId: 10, action: 'screenshot', full_page: true, format: 'png' });
+  assert.equal(fullShot.fullPage, true);
+  assert.equal(fullShot.truncated, true);
+  const fullCall = cdpCalls.find((c) => c.method === 'Page.captureScreenshot');
+  assert.equal(fullCall.params.captureBeyondViewport, true);
+  assert.equal(fullCall.params.clip.height, 16000);
+
+  cdpCalls.length = 0;
+  const elShot = await rt.dispatchCommand('computer', { tabId: 10, action: 'screenshot', ref: 'ref_5', format: 'png' });
+  assert.deepEqual(elShot.region, [100, 40, 200, 120]);
+  const elCall = cdpCalls.find((c) => c.method === 'Page.captureScreenshot');
+  assert.deepEqual(elCall.params.clip, { x: 100, y: 540, width: 100, height: 80, scale: 1 });
+  await rt.cdpInput.detachAll();
+});
