@@ -160,6 +160,101 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     if (!u || u.chunks.some((c) => typeof c !== 'string')) throw new Error(`Upload ${uploadId} is incomplete or expired`);
     return u.chunks.join('');
   }
+
+  const MAX_DOWNLOAD_HISTORY = 50;
+  const trackedDownloads = new Map(); // downloadId -> summary record
+
+  function normalizeDownloadItem(item) {
+    if (!item || typeof item.id !== 'number') return null;
+    const prev = trackedDownloads.get(item.id) || {};
+    const startTime = item.startTime || prev.startTime || new Date().toISOString();
+    const startMs = Date.parse(startTime);
+    const rec = {
+      id: item.id,
+      url: clip(String(item.finalUrl || item.url || prev.url || ''), MAX_LOG_URL_CHARS),
+      filename: item.filename ?? prev.filename ?? '',
+      mime: item.mime ?? prev.mime ?? '',
+      state: item.state ?? prev.state ?? 'in_progress',
+      bytesReceived: item.bytesReceived ?? prev.bytesReceived ?? 0,
+      totalBytes: item.totalBytes ?? prev.totalBytes ?? -1,
+      error: item.error ?? prev.error ?? null,
+      paused: item.paused ?? prev.paused ?? false,
+      exists: item.exists ?? prev.exists ?? true,
+      startTime,
+      startTs: Number.isFinite(startMs) ? startMs : (prev.startTs ?? Date.now()),
+      endTime: item.endTime ?? prev.endTime ?? null,
+      updatedAt: Date.now(),
+    };
+    trackedDownloads.set(item.id, rec);
+    if (trackedDownloads.size > MAX_DOWNLOAD_HISTORY) {
+      const oldestKey = trackedDownloads.keys().next().value;
+      trackedDownloads.delete(oldestKey);
+    }
+    return rec;
+  }
+
+  function applyDownloadDelta(delta) {
+    if (!delta || typeof delta.id !== 'number') return null;
+    const prev = trackedDownloads.get(delta.id) || {
+      id: delta.id,
+      url: '',
+      filename: '',
+      mime: '',
+      state: 'in_progress',
+      bytesReceived: 0,
+      totalBytes: -1,
+      error: null,
+      paused: false,
+      exists: true,
+      startTime: new Date().toISOString(),
+      startTs: Date.now(),
+      endTime: null,
+    };
+    const next = { ...prev, updatedAt: Date.now() };
+    if (delta.finalUrl?.current !== undefined) next.url = clip(String(delta.finalUrl.current || ''), MAX_LOG_URL_CHARS);
+    else if (delta.url?.current !== undefined) next.url = clip(String(delta.url.current || ''), MAX_LOG_URL_CHARS);
+    if (delta.filename?.current !== undefined) next.filename = delta.filename.current;
+    if (delta.mime?.current !== undefined) next.mime = delta.mime.current;
+    if (delta.state?.current !== undefined) next.state = delta.state.current;
+    if (delta.error?.current !== undefined) next.error = delta.error.current;
+    if (delta.paused?.current !== undefined) next.paused = delta.paused.current;
+    if (delta.exists?.current !== undefined) next.exists = delta.exists.current;
+    if (delta.totalBytes?.current !== undefined) next.totalBytes = delta.totalBytes.current;
+    if (delta.endTime?.current !== undefined) next.endTime = delta.endTime.current;
+    trackedDownloads.set(delta.id, next);
+    if (trackedDownloads.size > MAX_DOWNLOAD_HISTORY) {
+      const oldestKey = trackedDownloads.keys().next().value;
+      trackedDownloads.delete(oldestKey);
+    }
+    return next;
+  }
+
+  async function refreshDownloadItem(id) {
+    if (typeof chrome.downloads?.search === 'function') {
+      const found = await chrome.downloads.search({ id }).catch(() => []);
+      if (Array.isArray(found) && found[0]) {
+        return normalizeDownloadItem(found[0]);
+      }
+    }
+    return trackedDownloads.get(id) ?? null;
+  }
+
+  async function listTrackedDownloads({ state, since_ts, limit = 20 } = {}) {
+    if (typeof chrome.downloads?.search === 'function') {
+      const query = { orderBy: ['-startTime'], limit: Math.min(MAX_DOWNLOAD_HISTORY, Math.max(1, Number(limit) || 20)) };
+      if (state) query.state = state;
+      const items = await chrome.downloads.search(query).catch(() => null);
+      if (Array.isArray(items)) {
+        for (const item of items) normalizeDownloadItem(item);
+      }
+    }
+    const max = Math.min(MAX_DOWNLOAD_HISTORY, Math.max(1, Number(limit) || 20));
+    return [...trackedDownloads.values()]
+      .filter((d) => (!state || d.state === state) && (since_ts === undefined || d.startTs >= Number(since_ts)))
+      .sort((a, b) => b.startTs - a.startTs || b.id - a.id)
+      .slice(0, max);
+  }
+
   let shortcuts = [];
   let wsPort = DEFAULT_WS_PORT;
   let browserId = null;
@@ -1363,6 +1458,69 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           };
           break;
         }
+        case 'downloads': {
+          const action = params.action || 'list';
+          if (action === 'list') {
+            const items = await listTrackedDownloads({
+              state: params.state,
+              since_ts: params.since_ts,
+              limit: params.limit,
+            });
+            result = { count: items.length, downloads: items };
+            break;
+          }
+          if (action === 'get') {
+            if (typeof params.id !== 'number') throw new Error('downloads get requires numeric id');
+            const item = await refreshDownloadItem(params.id);
+            if (!item) throw new Error(`Download ${params.id} not found`);
+            result = { download: item };
+            break;
+          }
+          if (action === 'wait') {
+            const maxWait = Math.min(120_000, Math.max(100, Number(params.timeout_ms) || 30_000));
+            const deadline = Date.now() + maxWait;
+            const startedWait = Date.now();
+            const targetId = typeof params.id === 'number' ? params.id : null;
+            const sinceTs = params.since_ts !== undefined ? Number(params.since_ts) : startedWait - 5000;
+            let matched = null;
+            while (Date.now() <= deadline) {
+              if (stoppedByUser) throw new Error('Stopped by user during downloads wait');
+              if (targetId !== null) {
+                matched = await refreshDownloadItem(targetId);
+              } else {
+                const recent = await listTrackedDownloads({ since_ts: sinceTs, limit: 10 });
+                matched = recent[0] || null;
+              }
+              if (matched && (matched.state === 'complete' || matched.state === 'interrupted')) {
+                break;
+              }
+              const remaining = deadline - Date.now();
+              if (remaining <= 0) break;
+              await new Promise((r) => setTimeout(r, Math.min(150, remaining)));
+            }
+            const done = Boolean(matched && matched.state === 'complete');
+            const failed = Boolean(matched && matched.state === 'interrupted');
+            result = {
+              completed: done,
+              interrupted: failed,
+              timedOut: !done && !failed,
+              elapsedMs: Date.now() - startedWait,
+              download: matched,
+            };
+            break;
+          }
+          if (action === 'cancel') {
+            if (typeof params.id !== 'number') throw new Error('downloads cancel requires numeric id');
+            if (typeof chrome.downloads?.cancel !== 'function') {
+              throw new Error('chrome.downloads.cancel API is unavailable');
+            }
+            await chrome.downloads.cancel(params.id);
+            const item = await refreshDownloadItem(params.id);
+            result = { canceled: true, id: params.id, download: item };
+            break;
+          }
+          throw new Error(`Unsupported downloads action: ${action}`);
+        }
         case 'upload_image': {
           const { frameId: upFrameId, innerRef: upInnerRef } = params.ref
             ? parseFrameRef(params.ref)
@@ -2069,6 +2227,14 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
 
     chrome.tabs?.onCreated?.addListener?.((tab) => {
       void tabManager.handleTabCreated(tab).catch(() => {});
+    });
+
+    chrome.downloads?.onCreated?.addListener?.((item) => {
+      normalizeDownloadItem(item);
+    });
+
+    chrome.downloads?.onChanged?.addListener?.((delta) => {
+      applyDownloadDelta(delta);
     });
 
     chrome.tabs?.onRemoved?.addListener?.((tabId) => {

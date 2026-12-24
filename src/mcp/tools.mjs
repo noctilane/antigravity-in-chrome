@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 
 import { isRestrictedUrl } from '../shared/constants.mjs';
@@ -8,6 +9,7 @@ import { runExecuteCode } from './code-mode.mjs';
 import {
   assertFileInsideRoots,
   assertWritablePathInsideRoots,
+  MAX_UPLOAD_BYTES,
   readFileNoFollow,
   resolveUploadRoots,
   writeFileNoFollow,
@@ -696,6 +698,35 @@ export const TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    name: 'downloads',
+    description:
+      'Track browser file downloads, wait for completion, cancel active downloads, or safely copy a completed download into the project workspace.',
+    inputSchema: {
+      type: 'object',
+      required: ['action'],
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['list', 'get', 'wait', 'cancel', 'copy_to_workspace'],
+          description: 'Download operation to perform.',
+        },
+        id: { type: 'number', description: 'Chrome download ID (required for get, cancel, copy_to_workspace; optional for wait).' },
+        state: {
+          type: 'string',
+          enum: ['in_progress', 'interrupted', 'complete'],
+          description: 'Optional state filter when action="list".',
+        },
+        since_ts: { type: 'number', description: 'Optional epoch ms lower bound for list/wait.' },
+        limit: { type: 'number', description: 'Max downloads to return for list (default 20, max 50).' },
+        timeout_ms: { type: 'number', description: 'Wait timeout in ms for action="wait" (default 30000, max 120000).' },
+        outputPath: {
+          type: 'string',
+          description: 'Destination path inside the project workspace when action="copy_to_workspace" (defaults to <root>/<basename>).',
+        },
+      },
+    },
+  },
 ];
 
 // Compact JSON: pretty-printing costs the model 30-50% more tokens for the same data.
@@ -795,6 +826,50 @@ export async function executeMcpTool(
         }),
     });
     return formatTextContent(execResult);
+  }
+
+  if (name === 'downloads') {
+    if (args.action === 'copy_to_workspace') {
+      if (typeof args.id !== 'number') throw new Error('downloads copy_to_workspace requires numeric id');
+      const info = await bridgeClient.callExtension('downloads', { action: 'get', id: args.id });
+      const dl = info?.download;
+      if (!dl) throw new Error(`Download ${args.id} not found`);
+      if (dl.state !== 'complete') {
+        throw new Error(`Download ${args.id} is not complete (state: ${dl.state})`);
+      }
+      if (!dl.filename) throw new Error(`Download ${args.id} has no filename on disk`);
+      const srcPath = path.resolve(dl.filename);
+      let st;
+      try {
+        st = fs.lstatSync(srcPath);
+      } catch (err) {
+        throw new Error(`Downloaded file is inaccessible: ${err.message}`);
+      }
+      if (st.isSymbolicLink() || !st.isFile()) {
+        throw new Error(`Refusing to copy symlink or non-regular file: ${srcPath}`);
+      }
+      if (st.size > MAX_UPLOAD_BYTES) {
+        throw new Error(`Downloaded file exceeds max copy size (${st.size} bytes > ${MAX_UPLOAD_BYTES})`);
+      }
+      const roots = await resolveUploadRoots({ getClientRoots });
+      const defaultDest = roots.length > 0 ? path.join(roots[0], path.basename(srcPath)) : '';
+      const outPath = assertWritablePathInsideRoots(args.outputPath || defaultDest, roots, {
+        extensions: null,
+        label: 'downloads copy_to_workspace',
+      });
+      const data = readFileNoFollow(srcPath, { maxBytes: MAX_UPLOAD_BYTES });
+      writeFileNoFollow(outPath, data);
+      return formatTextContent({
+        copied: true,
+        id: dl.id,
+        sourceFilename: path.basename(srcPath),
+        outputPath: outPath,
+        bytes: data.length,
+        mime: dl.mime || undefined,
+      });
+    }
+    const res = await bridgeClient.callExtension('downloads', args);
+    return formatTextContent(res);
   }
 
   if (name === 'audit_replay') {

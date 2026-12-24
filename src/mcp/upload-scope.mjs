@@ -128,7 +128,7 @@ export function assertWritablePathInsideRoots(
     );
   }
   const target = path.resolve(outputPath);
-  if (!extensions.includes(path.extname(target).toLowerCase())) {
+  if (Array.isArray(extensions) && !extensions.includes(path.extname(target).toLowerCase())) {
     throw new Error(`outputPath must end with ${extensions.join(' / ')}`);
   }
 

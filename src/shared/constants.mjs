@@ -48,6 +48,9 @@ export function isReadOnlyToolCall(toolName, args = {}) {
   if (toolName === 'demo_recorder') {
     return ['status', 'list', 'get'].includes(args?.action);
   }
+  if (toolName === 'downloads') {
+    return ['list', 'get', 'wait'].includes(args?.action);
+  }
   return false;
 }
 

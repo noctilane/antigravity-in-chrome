@@ -314,4 +314,113 @@ test('P0-3: wait_for waits for text, text_gone, url_includes, and network_idle, 
   await runtime.cdpInput.detachAll();
 });
 
+test('P0-4: downloads tracks lifecycle, waits, cancels, and copies safely inside workspace roots', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { pathToFileURL } = await import('node:url');
+  const { createExtensionRuntime } = await import('../extension/background/service-worker.js');
+  const { executeMcpTool } = await import('../src/mcp/tools.mjs');
 
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-dl-test-'));
+  const dlDir = path.join(tmpDir, 'browser-downloads');
+  const wsDir = path.join(tmpDir, 'workspace');
+  fs.mkdirSync(dlDir, { recursive: true });
+  fs.mkdirSync(wsDir, { recursive: true });
+  const srcFile = path.join(dlDir, 'report.csv');
+  fs.writeFileSync(srcFile, 'col1,col2\n1,2\n', 'utf8');
+  const symlinkFile = path.join(dlDir, 'link.csv');
+  fs.symlinkSync(srcFile, symlinkFile);
+
+  const mock = createTabsChromeMock();
+  const dlItems = new Map();
+  const onCreated = [];
+  const onChanged = [];
+  const canceled = [];
+  mock.api.runtime = { id: 'ckbboikabkmdigmlfbejkkcefbahifjc', sendMessage: async () => {}, onMessage: { addListener() {} } };
+  mock.api.storage = { local: { async get() { return {}; }, async set() {}, async remove() {} } };
+  mock.api.alarms = { create() {}, onAlarm: { addListener() {} } };
+  mock.api.sidePanel = { setPanelBehavior: async () => {} };
+  mock.api.action = { setBadgeText() {}, setBadgeBackgroundColor() {} };
+  mock.api.tabs.sendMessage = async () => {};
+  mock.api.downloads = {
+    onCreated: { addListener(fn) { onCreated.push(fn); } },
+    onChanged: { addListener(fn) { onChanged.push(fn); } },
+    async search(query = {}) {
+      let arr = [...dlItems.values()];
+      if (query.id !== undefined) arr = arr.filter((d) => d.id === query.id);
+      if (query.state) arr = arr.filter((d) => d.state === query.state);
+      return arr;
+    },
+    async cancel(id) {
+      canceled.push(id);
+      const item = dlItems.get(id);
+      if (item) item.state = 'interrupted';
+    },
+  };
+
+  try {
+    const runtime = createExtensionRuntime({ chromeApi: mock.api });
+    await runtime.init();
+
+    const item1 = {
+      id: 7,
+      url: 'https://example.com/report.csv',
+      filename: srcFile,
+      mime: 'text/csv',
+      state: 'in_progress',
+      startTime: new Date().toISOString(),
+    };
+    dlItems.set(7, item1);
+    for (const fn of onCreated) fn(item1);
+
+    setTimeout(() => {
+      item1.state = 'complete';
+      for (const fn of onChanged) fn({ id: 7, state: { current: 'complete' } });
+    }, 60);
+
+    const bridge = { callExtension: (method, params) => runtime.dispatchCommand(method, params) };
+    const getClientRoots = async () => [{ uri: pathToFileURL(wsDir).href, name: 'ws' }];
+
+    const waitRes = JSON.parse(
+      (await executeMcpTool(bridge, 'downloads', { action: 'wait', id: 7, timeout_ms: 2000 }, { getClientRoots }))[0].text,
+    );
+    assert.equal(waitRes.completed, true);
+    assert.equal(waitRes.download.id, 7);
+
+    const dest = path.join(wsDir, 'sub', 'copied-report.csv');
+    const copyRes = JSON.parse(
+      (await executeMcpTool(bridge, 'downloads', { action: 'copy_to_workspace', id: 7, outputPath: dest }, { getClientRoots }))[0].text,
+    );
+    assert.equal(copyRes.copied, true);
+    assert.equal(fs.readFileSync(dest, 'utf8'), 'col1,col2\n1,2\n');
+
+    // Reject path outside workspace root
+    await assert.rejects(
+      () => executeMcpTool(bridge, 'downloads', { action: 'copy_to_workspace', id: 7, outputPath: path.join(tmpDir, 'escape.csv') }, { getClientRoots }),
+      /only writes inside the project directory/,
+    );
+
+    // Reject symlink download source
+    dlItems.set(8, { id: 8, url: 'https://example.com/link.csv', filename: symlinkFile, state: 'complete', startTime: new Date().toISOString() });
+    await assert.rejects(
+      () => executeMcpTool(bridge, 'downloads', { action: 'copy_to_workspace', id: 8 }, { getClientRoots }),
+      /symlink/,
+    );
+
+    // Cancel active download
+    dlItems.set(9, { id: 9, url: 'https://example.com/big.zip', filename: '', state: 'in_progress', startTime: new Date().toISOString() });
+    const cancelRes = JSON.parse(
+      (await executeMcpTool(bridge, 'downloads', { action: 'cancel', id: 9 }, { getClientRoots }))[0].text,
+    );
+    assert.equal(cancelRes.canceled, true);
+    assert.deepEqual(canceled, [9]);
+
+    const listRes = JSON.parse(
+      (await executeMcpTool(bridge, 'downloads', { action: 'list', state: 'complete' }, { getClientRoots }))[0].text,
+    );
+    assert.equal(listRes.count, 2);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

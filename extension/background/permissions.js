@@ -12,7 +12,7 @@ const READ_ONLY_METHODS = new Set([
   'wait_for',
 ]);
 
-const CONFIG_METHODS = new Set(['set_config', 'audit_replay', 'demo_recorder']);
+const CONFIG_METHODS = new Set(['set_config', 'audit_replay', 'demo_recorder', 'downloads']);
 
 const READ_ONLY_COMPUTER = new Set(['screenshot', 'zoom', 'wait']);
 
@@ -54,6 +54,7 @@ export function isReadOnlyAction(method, params = {}) {
   if (method === 'gif_creator') return params?.action !== 'export';
   if (method === 'audit_replay') return params?.action !== 'export';
   if (method === 'demo_recorder') return ['status', 'list', 'get'].includes(params?.action);
+  if (method === 'downloads') return ['list', 'get', 'wait'].includes(params?.action);
   return false;
 }
 
