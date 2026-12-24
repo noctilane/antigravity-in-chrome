@@ -94,7 +94,7 @@ test('Multi-client BridgeHub + Native Messaging Host + MCP Server end-to-end too
     assert.equal(initRes.result.protocolVersion, '2025-03-26');
 
     const toolsRes = await rpc1.request('tools/list');
-    assert.equal(toolsRes.result.tools.length, 28);
+    assert.equal(toolsRes.result.tools.length, 34);
 
     // 2. Calling a browser tool before extension connects yields a clean MCP tool error
     const disconnRes = await rpc1.request('tools/call', {
