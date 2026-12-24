@@ -24,6 +24,7 @@ export class McpServer {
     this._clientCapabilities = {};
     this._nextOutgoingId = 1;
     this._outgoing = new Map();
+    this._inFlight = new Map();
     this._rootsCache = null;
   }
 
@@ -100,23 +101,38 @@ export class McpServer {
     // JSON-RPC notifications have no id and must not receive a response
     if (msg.id === undefined) {
       if (msg.method === 'notifications/roots/list_changed') this._rootsCache = null;
+      if (msg.method === 'notifications/cancelled') {
+        const requestId = msg.params?.requestId;
+        const controller = requestId !== undefined ? this._inFlight.get(requestId) : null;
+        if (controller && !controller.signal.aborted) {
+          controller.abort(new Error(msg.params?.reason || 'Cancelled by client'));
+        }
+      }
       return;
     }
 
+    const controller = new AbortController();
+    this._inFlight.set(msg.id, controller);
     try {
-      const result = await this._dispatch(msg.method, msg.params || {});
-      this._send({ jsonrpc: '2.0', id: msg.id, result });
+      const result = await this._dispatch(msg.method, msg.params || {}, { signal: controller.signal });
+      if (!controller.signal.aborted) {
+        this._send({ jsonrpc: '2.0', id: msg.id, result });
+      }
     } catch (err) {
-      const code = err.rpcCode ?? -32603;
-      this._send({
-        jsonrpc: '2.0',
-        id: msg.id,
-        error: { code, message: err.message || 'Internal error' },
-      });
+      if (!controller.signal.aborted) {
+        const code = err.rpcCode ?? -32603;
+        this._send({
+          jsonrpc: '2.0',
+          id: msg.id,
+          error: { code, message: err.message || 'Internal error' },
+        });
+      }
+    } finally {
+      this._inFlight.delete(msg.id);
     }
   }
 
-  async _dispatch(method, params) {
+  async _dispatch(method, params, { signal } = {}) {
     switch (method) {
       case 'initialize': {
         const requested = params?.protocolVersion;
@@ -155,9 +171,11 @@ export class McpServer {
             getClientRoots: () => this.getClientRoots(),
             imageCache: this.imageCache,
             planState: this.planState,
+            signal,
           });
           return { content, isError: false };
         } catch (toolErr) {
+          if (signal?.aborted) throw toolErr;
           return {
             content: [{ type: 'text', text: `Error: ${toolErr.message || String(toolErr)}` }],
             isError: true,
@@ -180,6 +198,12 @@ export class McpServer {
   }
 
   async close() {
+    for (const controller of this._inFlight.values()) {
+      if (!controller.signal.aborted) {
+        controller.abort(new Error('MCP server closing'));
+      }
+    }
+    this._inFlight.clear();
     if (this._rl) {
       this._rl.removeAllListeners();
       this._rl.close();

@@ -191,7 +191,10 @@ export class PermissionController {
     return matchesBlockedDomain(domain, this.blockedDomains);
   }
 
-  async check({ method, params = {}, tabUrl = '' }) {
+  async check({ method, params = {}, tabUrl = '', signal } = {}) {
+    if (signal?.aborted) {
+      throw new Error(`Cancelled "${method}"`);
+    }
     const candidateUrl =
       method === 'navigate' && !['back', 'forward', 'reload'].includes(params.url)
         ? params.url
@@ -227,6 +230,18 @@ export class PermissionController {
     // Queue interactive user approval for Side Panel ('ask' mode, or high-impact actions in 'auto' mode)
     const id = `apr_${this._nextApprovalId++}`;
     return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        signal?.removeEventListener?.('abort', onAbort);
+      };
+      const onAbort = () => {
+        if (!this.pendingApprovals.has(id)) return;
+        this.pendingApprovals.delete(id);
+        this.onStateChange?.();
+        reject(new Error(`Cancelled "${method}"`));
+      };
+      if (signal) {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
       this.pendingApprovals.set(id, {
         id,
         method,
@@ -235,8 +250,14 @@ export class PermissionController {
         tabId: params.tabId ?? null,
         domain: domain || 'current-tab',
         createdAt: Date.now(),
-        resolve,
-        reject,
+        resolve: (val) => {
+          cleanup();
+          resolve(val);
+        },
+        reject: (err) => {
+          cleanup();
+          reject(err);
+        },
       });
       this.onStateChange?.();
     });

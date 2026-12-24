@@ -920,17 +920,23 @@ function formatMonitorResult(name, body) {
   return lines.join('\n');
 }
 
-async function uploadBufferChunked(bridgeClient, buffer) {
+async function uploadBufferChunked(bridgeClient, buffer, { signal } = {}) {
   const base64Data = buffer.toString('base64');
   const uploadId = `up_${crypto.randomUUID()}`;
   const total = Math.max(1, Math.ceil(base64Data.length / UPLOAD_CHUNK_CHARS));
+  const callOpts = signal ? { signal } : undefined;
   for (let index = 0; index < total; index++) {
-    await bridgeClient.callExtension('upload_chunk', {
-      uploadId,
-      index,
-      total,
-      data: base64Data.slice(index * UPLOAD_CHUNK_CHARS, (index + 1) * UPLOAD_CHUNK_CHARS),
-    });
+    if (signal?.aborted) throw new Error('Request cancelled');
+    await bridgeClient.callExtension(
+      'upload_chunk',
+      {
+        uploadId,
+        index,
+        total,
+        data: base64Data.slice(index * UPLOAD_CHUNK_CHARS, (index + 1) * UPLOAD_CHUNK_CHARS),
+      },
+      callOpts,
+    );
   }
   return uploadId;
 }
@@ -951,8 +957,15 @@ export async function executeMcpTool(
   bridgeClient,
   name,
   args = {},
-  { getClientRoots, imageCache, planState } = {},
+  { getClientRoots, imageCache, planState, signal } = {},
 ) {
+  if (signal?.aborted) {
+    throw new Error('Request cancelled');
+  }
+  const withSignal = (opts) => {
+    if (!signal) return opts;
+    return opts ? { ...opts, signal } : { signal };
+  };
   if (name === 'navigate' && !['back', 'forward', 'reload'].includes(args.url)) {
     if (isRestrictedUrl(args.url)) {
       throw new Error(`Navigation to restricted URL is blocked: ${args.url}`);
@@ -969,11 +982,13 @@ export async function executeMcpTool(
       timeoutMs: args.timeoutMs,
       maxToolCalls: args.maxToolCalls,
       toolNames,
+      signal,
       callTool: (subTool, subArgs) =>
         executeMcpTool(bridgeClient, subTool, subArgs, {
           getClientRoots,
           imageCache,
           planState,
+          signal,
         }),
     });
     return formatTextContent(execResult);
@@ -982,7 +997,7 @@ export async function executeMcpTool(
   if (name === 'downloads') {
     if (args.action === 'copy_to_workspace') {
       if (typeof args.id !== 'number') throw new Error('downloads copy_to_workspace requires numeric id');
-      const info = await bridgeClient.callExtension('downloads', { action: 'copy_to_workspace', id: args.id });
+      const info = await bridgeClient.callExtension('downloads', { action: 'copy_to_workspace', id: args.id }, withSignal());
       const dl = info?.download;
       if (!dl) throw new Error(`Download ${args.id} not found`);
       if (!dl.fromSession) {
@@ -1038,7 +1053,7 @@ export async function executeMcpTool(
       args.action === 'wait'
         ? { timeoutMs: Math.min(120_000, Math.max(100, Number(args.timeout_ms) || 30_000)) + 15_000 }
         : undefined;
-    const res = await bridgeClient.callExtension('downloads', args, dlCallOpts);
+    const res = await bridgeClient.callExtension('downloads', args, withSignal(dlCallOpts));
     return formatTextContent(res);
   }
 
@@ -1049,7 +1064,7 @@ export async function executeMcpTool(
       extensions: ['.pdf'],
       label: 'save_as_pdf',
     });
-    const pdf = await bridgeClient.callExtension('save_as_pdf', args);
+    const pdf = await bridgeClient.callExtension('save_as_pdf', args, withSignal());
     const buf = Buffer.from(pdf.base64Data, 'base64');
     writeFileNoFollow(outPath, buf);
     return formatTextContent({
@@ -1069,7 +1084,7 @@ export async function executeMcpTool(
         extensions: ['.html', '.json'],
         label: 'audit_replay export',
       });
-      const auditData = await bridgeClient.callExtension('audit_replay', { action: 'export' });
+      const auditData = await bridgeClient.callExtension('audit_replay', { action: 'export' }, withSignal());
       const isJson = path.extname(outPath).toLowerCase() === '.json';
       const body = isJson ? JSON.stringify(auditData, null, 2) : buildAuditReplayHtml(auditData);
       writeFileNoFollow(outPath, Buffer.from(body, 'utf8'));
@@ -1084,7 +1099,7 @@ export async function executeMcpTool(
         bytes: Buffer.byteLength(body, 'utf8'),
       });
     }
-    const res = await bridgeClient.callExtension('audit_replay', args);
+    const res = await bridgeClient.callExtension('audit_replay', args, withSignal());
     return formatTextContent(res);
   }
 
@@ -1097,10 +1112,14 @@ export async function executeMcpTool(
         extensions: ['.json', '.md'],
         label: 'demo_recorder export',
       });
-      const { trace } = await bridgeClient.callExtension('demo_recorder', {
-        action: 'export',
-        recordingId: args.recordingId,
-      });
+      const { trace } = await bridgeClient.callExtension(
+        'demo_recorder',
+        {
+          action: 'export',
+          recordingId: args.recordingId,
+        },
+        withSignal(),
+      );
       const recipe = distillDemoRecipe(trace);
       const isMd = path.extname(outPath).toLowerCase() === '.md';
       const body = isMd
@@ -1123,7 +1142,7 @@ export async function executeMcpTool(
       });
     }
 
-    const res = await bridgeClient.callExtension('demo_recorder', args);
+    const res = await bridgeClient.callExtension('demo_recorder', args, withSignal());
     if ((args.action === 'stop' || args.action === 'get') && res?.trace) {
       const recipe = distillDemoRecipe(res.trace);
       const traceOut = args.includeFrames
@@ -1157,7 +1176,22 @@ export async function executeMcpTool(
 
   if (name === 'computer' && args.action === 'wait') {
     const secs = Math.min(30, Math.max(0, Number(args.duration ?? 1)));
-    await new Promise((resolve) => setTimeout(resolve, secs * 1000));
+    await new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new Error('Request cancelled'));
+        return;
+      }
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(new Error('Request cancelled'));
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener?.('abort', onAbort);
+        resolve();
+      }, secs * 1000);
+      timer.unref?.();
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    });
     return formatTextContent({ waitedSeconds: secs });
   }
 
@@ -1179,24 +1213,32 @@ export async function executeMcpTool(
         throw new Error(`Screenshot imageId not found or expired: ${args.imageId}`);
       }
       const tempPath = imageCache.materializeTempFile(args.imageId);
-      const cdpRes = await bridgeClient.callExtension('upload_image', {
-        tabId: args.tabId,
-        ref: args.ref,
-        coordinate: args.coordinate,
-        files: [tempPath],
-      });
+      const cdpRes = await bridgeClient.callExtension(
+        'upload_image',
+        {
+          tabId: args.tabId,
+          ref: args.ref,
+          coordinate: args.coordinate,
+          files: [tempPath],
+        },
+        withSignal(),
+      );
       if (!(cdpRes?.uploaded === false && cdpRes?.needsFallback === true)) {
         return formatTextContent(cdpRes);
       }
-      const uploadId = await uploadBufferChunked(bridgeClient, entry.buffer);
-      const fallbackRes = await bridgeClient.callExtension('upload_image', {
-        tabId: args.tabId,
-        ref: args.ref,
-        coordinate: args.coordinate,
-        fileName: entry.fileName,
-        mimeType: entry.mimeType,
-        uploadId,
-      });
+      const uploadId = await uploadBufferChunked(bridgeClient, entry.buffer, { signal });
+      const fallbackRes = await bridgeClient.callExtension(
+        'upload_image',
+        {
+          tabId: args.tabId,
+          ref: args.ref,
+          coordinate: args.coordinate,
+          fileName: entry.fileName,
+          mimeType: entry.mimeType,
+          uploadId,
+        },
+        withSignal(),
+      );
       return formatTextContent(fallbackRes);
     }
 
@@ -1208,12 +1250,16 @@ export async function executeMcpTool(
     // Validate every path atomically before dispatching any RPC.
     const resolvedPaths = rawPaths.map((p) => assertFileInsideRoots(p, roots));
 
-    const cdpRes = await bridgeClient.callExtension('upload_image', {
-      tabId: args.tabId,
-      ref: args.ref,
-      coordinate: args.coordinate,
-      files: resolvedPaths,
-    });
+    const cdpRes = await bridgeClient.callExtension(
+      'upload_image',
+      {
+        tabId: args.tabId,
+        ref: args.ref,
+        coordinate: args.coordinate,
+        files: resolvedPaths,
+      },
+      withSignal(),
+    );
     if (!(cdpRes?.uploaded === false && cdpRes?.needsFallback === true)) {
       return formatTextContent(cdpRes);
     }
@@ -1223,7 +1269,7 @@ export async function executeMcpTool(
       const fileBuf = readFileNoFollow(resolved);
       const ext = path.extname(resolved).toLowerCase();
       const mimeType = MIME_BY_EXT[ext] || 'application/octet-stream';
-      const uploadId = await uploadBufferChunked(bridgeClient, fileBuf);
+      const uploadId = await uploadBufferChunked(bridgeClient, fileBuf, { signal });
       staged.push({
         uploadId,
         fileName: path.basename(resolved),
@@ -1247,7 +1293,7 @@ export async function executeMcpTool(
             coordinate: args.coordinate,
             uploadIds: staged,
           };
-    const result = await bridgeClient.callExtension('upload_image', fallbackPayload);
+    const result = await bridgeClient.callExtension('upload_image', fallbackPayload, withSignal());
     return formatTextContent(result);
   }
 
@@ -1258,10 +1304,14 @@ export async function executeMcpTool(
     // Fail fast before the (slow) capture/encode; re-validated right before writing.
     const roots = await resolveUploadRoots({ getClientRoots });
     assertWritablePathInsideRoots(args.outputPath, roots);
-    const exportData = await bridgeClient.callExtension('gif_creator', {
-      tabId: args.tabId,
-      action: 'export',
-    });
+    const exportData = await bridgeClient.callExtension(
+      'gif_creator',
+      {
+        tabId: args.tabId,
+        action: 'export',
+      },
+      withSignal(),
+    );
     const rawFrames = exportData?.frames || [];
     if (rawFrames.length === 0) {
       throw new Error('No recorded frames available for this tab. Call start_recording first.');
@@ -1309,7 +1359,7 @@ export async function executeMcpTool(
     callOpts = { timeoutMs: Math.max(90_000, waitMs + 15_000) };
   }
 
-  const result = await bridgeClient.callExtension(name, effectiveArgs, callOpts);
+  const result = await bridgeClient.callExtension(name, effectiveArgs, withSignal(callOpts));
 
   if (name === 'computer' && (args.action === 'screenshot' || args.action === 'zoom') && result?.base64Data) {
     const mimeType = result.mimeType || 'image/png';
