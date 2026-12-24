@@ -180,7 +180,8 @@ export class CdpInputController {
     this.idleDetachMs = idleDetachMs;
     this._attachedTabs = new Map();
     this._attaching = new Map(); // tabId -> in-flight attach promise
-    this._pinnedTabs = new Set(); // kept attached (no idle detach) while CDP monitoring is on
+    this._pinnedTabs = new Map(); // tabId -> Set<owner> kept attached (no idle detach)
+    this._emulatedMedia = new Map(); // tabId -> { color_scheme?, reduced_motion? }
     this._dialogs = new Map(); // tabId -> open JavaScript dialog
     this._dialogWaiters = new Map(); // tabId -> Set<(dialog) => void>
     this._cursorByTab = new Map(); // tabId -> { x, y } last dispatched pointer coordinate
@@ -207,6 +208,7 @@ export class CdpInputController {
       if (source?.tabId) {
         this._dialogs.delete(source.tabId);
         this._pinnedTabs.delete(source.tabId);
+        this._emulatedMedia.delete(source.tabId);
         const timer = this._attachedTabs.get(source.tabId);
         if (timer) clearTimeout(timer);
         this._attachedTabs.delete(source.tabId);
@@ -271,7 +273,7 @@ export class CdpInputController {
     const prevTimer = this._attachedTabs.get(tabId);
     if (prevTimer) clearTimeout(prevTimer);
     let timer = null;
-    if (!this._pinnedTabs.has(tabId)) {
+    if (!this.isPinned(tabId)) {
       timer = setTimeout(() => {
         void this.detach(tabId);
       }, this.idleDetachMs);
@@ -280,8 +282,17 @@ export class CdpInputController {
     this._attachedTabs.set(tabId, timer);
   }
 
-  pin(tabId) {
-    this._pinnedTabs.add(tabId);
+  isPinned(tabId) {
+    return (this._pinnedTabs.get(tabId)?.size ?? 0) > 0;
+  }
+
+  pin(tabId, owner = 'default') {
+    let owners = this._pinnedTabs.get(tabId);
+    if (!owners) {
+      owners = new Set();
+      this._pinnedTabs.set(tabId, owners);
+    }
+    owners.add(owner);
     const timer = this._attachedTabs.get(tabId);
     if (timer) {
       clearTimeout(timer);
@@ -289,8 +300,11 @@ export class CdpInputController {
     }
   }
 
-  unpin(tabId) {
-    if (!this._pinnedTabs.delete(tabId)) return;
+  unpin(tabId, owner = 'default') {
+    const owners = this._pinnedTabs.get(tabId);
+    if (!owners || !owners.delete(owner)) return;
+    if (owners.size > 0) return;
+    this._pinnedTabs.delete(tabId);
     if (this._attachedTabs.has(tabId)) {
       const timer = setTimeout(() => void this.detach(tabId), this.idleDetachMs);
       timer.unref?.();
@@ -301,6 +315,7 @@ export class CdpInputController {
   async detach(tabId) {
     this._dialogs.delete(tabId);
     this._pinnedTabs.delete(tabId);
+    this._emulatedMedia.delete(tabId);
     this._cursorByTab.delete(tabId);
     const timer = this._attachedTabs.get(tabId);
     if (timer) clearTimeout(timer);
@@ -829,11 +844,14 @@ export class CdpInputController {
    * straight to click/scroll (CDP input is CSS px; captureVisibleTab is device px, 2x on Retina).
    * `getCssViewport` should resolve { width, height } of the page viewport in CSS px.
    */
-  async captureScreenshot(tabId, { region, fullPage = false, getCssViewport, format = 'png', quality = 78 } = {}) {
+  async captureScreenshot(
+    tabId,
+    { region, fullPage = false, preferCdp = false, getCssViewport, format = 'png', quality = 78 } = {},
+  ) {
     const useJpeg = format === 'jpeg';
     const clampedQuality = Math.min(100, Math.max(10, Math.round(Number(quality) || 78)));
     const tab = await this.chrome.tabs.get(tabId);
-    const useCdpForBackground = !tab.active && Boolean(this.chrome.debugger);
+    const useCdpForBackground = (!tab.active || preferCdp) && Boolean(this.chrome.debugger);
     const justActivated = !tab.active && !this.chrome.debugger;
     if (justActivated) {
       await this.chrome.tabs.update(tabId, { active: true });
@@ -845,24 +863,35 @@ export class CdpInputController {
     if (fullPage && this.chrome.debugger) {
       const MAX_FULL_WIDTH = 4096;
       const MAX_FULL_HEIGHT = 16000;
+      const dpr = Math.max(1, Number(css?.dpr) || 1);
       const metrics = await this.sendCdp(tabId, 'Page.getLayoutMetrics').catch(() => null);
       const rawW = metrics?.cssContentSize?.width ?? metrics?.contentSize?.width ?? viewportWidth;
       const rawH = metrics?.cssContentSize?.height ?? metrics?.contentSize?.height ?? viewportHeight;
       const clipW = Math.min(MAX_FULL_WIDTH, Math.max(1, Math.round(rawW)));
       const clipH = Math.min(MAX_FULL_HEIGHT, Math.max(1, Math.round(rawH)));
+      const clipScale = dpr > 1 ? Math.round((1 / dpr) * 1000) / 1000 : 1;
       const shot = await this.sendCdp(tabId, 'Page.captureScreenshot', {
         format: useJpeg ? 'jpeg' : 'png',
         ...(useJpeg ? { quality: clampedQuality } : {}),
         captureBeyondViewport: true,
-        clip: { x: 0, y: 0, width: clipW, height: clipH, scale: 1 },
+        clip: { x: 0, y: 0, width: clipW, height: clipH, scale: clipScale },
       });
       if (typeof shot?.data !== 'string' || !shot.data) {
         throw new Error('Full-page capture returned empty screenshot');
       }
       const mimeType = useJpeg ? 'image/jpeg' : 'image/png';
-      const size = imageSize(shot.data, mimeType);
+      let base64Data = shot.data;
+      let size = imageSize(base64Data, mimeType);
+      if (size && (size.width > MAX_FULL_WIDTH || size.height > MAX_FULL_HEIGHT) && this.imageScaler) {
+        try {
+          base64Data = await this.imageScaler(base64Data, clipW, clipH, { mimeType, quality: clampedQuality });
+          size = imageSize(base64Data, mimeType) ?? { width: clipW, height: clipH };
+        } catch {
+          // keep captured image
+        }
+      }
       return {
-        base64Data: shot.data,
+        base64Data,
         mimeType,
         viewportWidth,
         viewportHeight,
@@ -967,12 +996,13 @@ export class CdpInputController {
       await this.sendCdp(tabId, 'Emulation.setTimezoneOverride', { timezoneId: '' }).catch(() => {});
       await this.sendCdp(tabId, 'Emulation.setLocaleOverride', { locale: '' }).catch(() => {});
       await this.sendCdp(tabId, 'Emulation.setUserAgentOverride', { userAgent: '' }).catch(() => {});
-      this.unpin(tabId);
+      this._emulatedMedia.delete(tabId);
+      this.unpin(tabId, 'emulate');
       return { reset: true, tabId };
     }
 
     const applied = {};
-    this.pin(tabId);
+    this.pin(tabId, 'emulate');
     try {
       if (viewport && typeof viewport === 'object') {
         const width = Math.min(4096, Math.max(100, Math.round(Number(viewport.width) || 1280)));
@@ -988,13 +1018,17 @@ export class CdpInputController {
         applied.viewport = { width, height, deviceScaleFactor, mobile };
       }
 
-      const features = [];
-      if (color_scheme) features.push({ name: 'prefers-color-scheme', value: String(color_scheme) });
-      if (reduced_motion) features.push({ name: 'prefers-reduced-motion', value: String(reduced_motion) });
-      if (features.length > 0) {
+      if (color_scheme || reduced_motion) {
+        const merged = { ...(this._emulatedMedia.get(tabId) || {}) };
+        if (color_scheme) merged.color_scheme = String(color_scheme);
+        if (reduced_motion) merged.reduced_motion = String(reduced_motion);
+        const features = [];
+        if (merged.color_scheme) features.push({ name: 'prefers-color-scheme', value: merged.color_scheme });
+        if (merged.reduced_motion) features.push({ name: 'prefers-reduced-motion', value: merged.reduced_motion });
         await this.sendCdp(tabId, 'Emulation.setEmulatedMedia', { features });
-        if (color_scheme) applied.color_scheme = String(color_scheme);
-        if (reduced_motion) applied.reduced_motion = String(reduced_motion);
+        this._emulatedMedia.set(tabId, merged);
+        if (color_scheme) applied.color_scheme = merged.color_scheme;
+        if (reduced_motion) applied.reduced_motion = merged.reduced_motion;
       }
 
       if (typeof timezone === 'string' && timezone.trim()) {
@@ -1010,12 +1044,12 @@ export class CdpInputController {
         applied.user_agent = user_agent.trim();
       }
     } catch (err) {
-      if (Object.keys(applied).length === 0) this.unpin(tabId);
+      if (Object.keys(applied).length === 0) this.unpin(tabId, 'emulate');
       throw err;
     }
 
     if (Object.keys(applied).length === 0) {
-      this.unpin(tabId);
+      this.unpin(tabId, 'emulate');
       throw new Error('emulate requires at least one override (viewport, color_scheme, reduced_motion, timezone, locale, user_agent) or reset=true');
     }
     return { emulated: true, tabId, applied };

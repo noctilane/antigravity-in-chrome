@@ -287,10 +287,9 @@ test('P1-7: getActionSnapshot reports scroll reach and performComputerInput atta
         const [fn] = args;
         if (fn === 'getActionSnapshot') {
           snapCount++;
-          // calls 1-2: scroll before/after; calls 3-4: click before/after
+          // calls 1-2: scroll before/after; call 3: click1 before (nav skips after); calls 4-5: click2 before/after
           if (snapCount === 1) return [{ result: { value: { scrollX: 0, scrollY: 0, atTop: true, atBottom: false, atLeft: true, atRight: true, dialogs: 0, alerts: 0 } } }];
-          if (snapCount === 2) return [{ result: { value: { scrollX: 0, scrollY: 360, atTop: false, atBottom: false, atLeft: true, atRight: true, dialogs: 0, alerts: 0 } } }];
-          if (snapCount === 3) return [{ result: { value: { scrollX: 0, scrollY: 360, atTop: false, atBottom: false, atLeft: true, atRight: true, dialogs: 0, alerts: 0 } } }];
+          if (snapCount <= 4) return [{ result: { value: { scrollX: 0, scrollY: 360, atTop: false, atBottom: false, atLeft: true, atRight: true, dialogs: 0, alerts: 0 } } }];
           return [{ result: { value: { scrollX: 0, scrollY: 360, atTop: false, atBottom: false, atLeft: true, atRight: true, dialogs: 1, alerts: 0 } } }];
         }
         if (fn === 'hitTestPoint') return [{ result: { value: { warnings: [] } } }];
@@ -310,7 +309,10 @@ test('P1-7: getActionSnapshot reports scroll reach and performComputerInput atta
   assert.equal(clickRes.delta.urlChanged, true);
   assert.equal(clickRes.delta.fromUrl, 'https://example.com/a');
   assert.equal(clickRes.delta.toUrl, 'https://example.com/b');
-  assert.equal(clickRes.delta.dialogsDelta, 1);
+
+  // Second click stays on same URL and opens an in-page dialog -> dialogsDelta reported
+  const dialogClick = await rt.dispatchCommand('computer', { tabId: 10, action: 'left_click', coordinate: [60, 60] });
+  assert.equal(dialogClick.delta.dialogsDelta, 1);
   await rt.cdpInput.detachAll();
 });
 

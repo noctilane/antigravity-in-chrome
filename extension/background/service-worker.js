@@ -1001,7 +1001,11 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
   async function getCssViewport(tabId) {
     const vp = await execInContent(
       tabId,
-      () => ({ width: globalThis.innerWidth, height: globalThis.innerHeight }),
+      () => ({
+        width: globalThis.innerWidth,
+        height: globalThis.innerHeight,
+        dpr: globalThis.devicePixelRatio || 1,
+      }),
       [],
       'ISOLATED',
       { timeoutMs: 1500 },
@@ -1118,11 +1122,35 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           if (Array.isArray(ann?.marks)) {
             refLegend = ann.marks.map(({ mark, ref, role, name }) => ({ mark, ref, role, name }));
           }
+          // Wait for badges to paint before capture so captureVisibleTab never misses newly inserted nodes.
+          await execInContent(
+            tabId,
+            () =>
+              new Promise((resolve) => {
+                if (typeof globalThis.requestAnimationFrame === 'function') {
+                  let done = false;
+                  const finish = () => {
+                    if (!done) {
+                      done = true;
+                      resolve(true);
+                    }
+                  };
+                  globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(finish));
+                  setTimeout(finish, 120);
+                } else {
+                  resolve(true);
+                }
+              }),
+            [],
+            'ISOLATED',
+            { timeoutMs: 300 },
+          ).catch(() => {});
         }
         try {
           const shot = await cdpInput.captureScreenshot(tabId, {
             region: clipRegion,
             fullPage,
+            preferCdp: annotate,
             format: params.format || 'jpeg',
             quality: params.quality ?? 78,
             getCssViewport: () => getCssViewport(tabId),
@@ -1262,11 +1290,43 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     }
     const beforeTabUrl = trackDelta ? (await chrome.tabs.get(tabId).catch(() => null))?.url || '' : '';
 
+    const waitForPostActionEvents = async (maxMs = 60) => {
+      const checkNow = async () => {
+        const t = await chrome.tabs.get(tabId).catch(() => null);
+        const curUrl = t?.url || '';
+        const children = tabManager.getRecentChildTabs({ sinceTs: actionStartedAt, openerTabId: tabId });
+        if ((beforeTabUrl && curUrl && curUrl !== beforeTabUrl) || t?.status === 'loading' || children.length > 0) {
+          return true;
+        }
+        return false;
+      };
+      if (await checkNow()) return;
+      if (!chrome.tabs?.onUpdated?.addListener) {
+        await new Promise((r) => setTimeout(r, maxMs));
+        return;
+      }
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          chrome.tabs.onUpdated?.removeListener?.(onUpd);
+          resolve();
+        };
+        const onUpd = (updatedTabId, info) => {
+          if (updatedTabId === tabId && (info?.url || info?.status === 'loading')) finish();
+        };
+        const timer = setTimeout(finish, maxMs);
+        chrome.tabs.onUpdated.addListener(onUpd);
+      });
+    };
+
     const enrichResult = async (rawRes) => {
       let out = withWarnings(rawRes);
       if (!out || typeof out !== 'object') return out;
       if (trackScroll && beforeSnap && typeof beforeSnap.scrollY === 'number') {
-        const afterSnap = await callAgent(tabId, 'getActionSnapshot', {}).catch(() => null);
+        const afterSnap = await callAgent(tabId, 'getActionSnapshot', {}, { timeoutMs: 1500 }).catch(() => null);
         if (afterSnap && typeof afterSnap.scrollY === 'number') {
           const dx = Math.round(afterSnap.scrollX - beforeSnap.scrollX);
           const dy = Math.round(afterSnap.scrollY - beforeSnap.scrollY);
@@ -1284,9 +1344,20 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         }
       }
       if (trackDelta) {
-        const afterTabUrl = (await chrome.tabs.get(tabId).catch(() => null))?.url || '';
+        await waitForPostActionEvents(60);
+        let afterTab = await chrome.tabs.get(tabId).catch(() => null);
+        let afterTabUrl = afterTab?.url || '';
+        const navigating = Boolean((beforeTabUrl && afterTabUrl && afterTabUrl !== beforeTabUrl) || afterTab?.status === 'loading');
+        // Skip post-action DOM snapshot while navigating so clicks on links never stall waiting for document_idle.
+        const afterSnap =
+          beforeSnap && !navigating
+            ? await callAgent(tabId, 'getActionSnapshot', {}, { timeoutMs: 1500 }).catch(() => null)
+            : null;
+        if (!navigating) {
+          afterTab = await chrome.tabs.get(tabId).catch(() => afterTab);
+          afterTabUrl = afterTab?.url || afterTabUrl;
+        }
         const newTabs = tabManager.getRecentChildTabs({ sinceTs: actionStartedAt, openerTabId: tabId });
-        const afterSnap = beforeSnap ? await callAgent(tabId, 'getActionSnapshot', {}).catch(() => null) : null;
         const urlChanged = Boolean(beforeTabUrl && afterTabUrl && afterTabUrl !== beforeTabUrl);
         const dialogDelta =
           beforeSnap && afterSnap && typeof afterSnap.dialogs === 'number' && typeof beforeSnap.dialogs === 'number'
@@ -1646,8 +1717,23 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           const maxWait = Math.min(60_000, Math.max(100, Number(timeout_ms) || 10_000));
           const stepMs = Math.min(1000, Math.max(50, Number(poll_ms) || 120));
           const requiredIdleMs = Math.min(10_000, Math.max(100, Number(idle_ms) || 500));
-          if (network_idle && !cdpMonitor.isMonitoring(tabId)) {
-            await cdpMonitor.ensure(tabId).catch(() => {});
+          let minObserveUntil = 0;
+          if (network_idle) {
+            const wasMonitoring = cdpMonitor.isMonitoring(tabId);
+            if (!wasMonitoring) {
+              try {
+                await cdpMonitor.ensure(tabId);
+              } catch (err) {
+                throw new Error(
+                  `wait_for(network_idle) requires CDP network monitoring on tab ${tabId}, but debugger attach failed (e.g. DevTools open): ${err?.message || err}`,
+                );
+              }
+              if (!cdpMonitor.isMonitoring(tabId)) {
+                throw new Error(`wait_for(network_idle) could not activate network monitoring on tab ${tabId}`);
+              }
+              // Freshly attached monitor cannot see requests started prior to attach; observe at least requiredIdleMs.
+              minObserveUntil = Date.now() + Math.max(requiredIdleMs, 500);
+            }
           }
           const deadline = Date.now() + maxWait;
           const waitStart = Date.now();
@@ -1711,7 +1797,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
               inFlight = cdpMonitor.getInFlightCount(tabId);
               if (inFlight === 0) {
                 idleSince ??= Date.now();
-                netOk = Date.now() - idleSince >= requiredIdleMs;
+                netOk = Date.now() - idleSince >= requiredIdleMs && Date.now() >= minObserveUntil;
               } else {
                 idleSince = null;
                 netOk = false;

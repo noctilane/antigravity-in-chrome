@@ -127,7 +127,7 @@ export class CdpMonitor {
       state = { since: null, active: false, console: [], network: [], requests: new Map(), details: new Map() };
       this._tabs.set(tabId, state);
     }
-    this.cdpInput.pin(tabId);
+    this.cdpInput.pin(tabId, 'monitor');
     // Runtime.enable / Log.enable replay buffered messages *before* their responses arrive,
     // so capture must be live before the commands are sent.
     state.active = true;
@@ -142,7 +142,7 @@ export class CdpMonitor {
       });
     } catch (err) {
       state.active = false;
-      this.cdpInput.unpin(tabId);
+      this.cdpInput.unpin(tabId, 'monitor');
       throw err;
     }
     return state;
@@ -155,7 +155,7 @@ export class CdpMonitor {
   async stop(tabId) {
     const state = this._tabs.get(tabId);
     if (state) state.active = false;
-    this.cdpInput.unpin(tabId);
+    this.cdpInput.unpin(tabId, 'monitor');
   }
 
   _onEvent(tabId, method, p) {

@@ -482,4 +482,123 @@ test('Review #17 & #22: find ranks high-score iframe matches above 20 weak top-f
   assert.equal(seenOpts[0].injectImmediately, true);
 });
 
+test('Review #10 & #20: owner-scoped pins keep CdpMonitor attached across emulate reset, and emulate merges media features', async () => {
+  const { CdpInputController } = await import('../extension/background/cdp-input.js');
+  const { CdpMonitor } = await import('../extension/background/cdp-monitor.js');
+  const cdpCalls = [];
+  const detached = [];
+  const chromeApi = {
+    tabs: { onRemoved: { addListener() {} } },
+    debugger: {
+      async attach() {},
+      async detach(t) { detached.push(t.tabId); },
+      async sendCommand(_t, method, params = {}) {
+        cdpCalls.push({ method, params });
+        return {};
+      },
+      onEvent: { addListener() {} },
+      onDetach: { addListener() {} },
+    },
+  };
+  const cdpInput = new CdpInputController({ chromeApi, idleDetachMs: 30 });
+  const monitor = new CdpMonitor({ chromeApi, cdpInput });
+
+  await monitor.ensure(10);
+  await cdpInput.setEmulation(10, { color_scheme: 'dark' });
+  await cdpInput.setEmulation(10, { reduced_motion: 'reduce' });
+
+  // Second setEmulatedMedia call must include BOTH prefers-color-scheme and prefers-reduced-motion
+  const mediaCalls = cdpCalls.filter((c) => c.method === 'Emulation.setEmulatedMedia');
+  assert.equal(mediaCalls.length, 2);
+  assert.deepEqual(mediaCalls[1].params.features, [
+    { name: 'prefers-color-scheme', value: 'dark' },
+    { name: 'prefers-reduced-motion', value: 'reduce' },
+  ]);
+
+  // Resetting emulate unpins only 'emulate', NOT 'monitor' -> debugger stays attached past idleDetachMs
+  await cdpInput.setEmulation(10, { reset: true });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(detached, []);
+  assert.equal(cdpInput.isPinned(10), true);
+
+  await monitor.stop(10);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(detached, [10]);
+});
+
+test('Review #13, #14, #15, #18, #19: async delta settle, nav snapshot skip, SoM CDP capture, network_idle error, full_page DPR scale', async () => {
+  const mock = createBaseChromeMock();
+  const fakePng = Buffer.from('89504e470d0a1a0a0000000d4948445200000064000000640806000000', 'hex').toString('base64');
+  let snapCalls = 0;
+  let attachShouldFail = false;
+  const cdpCalls = [];
+
+  mock.api.debugger = {
+    async attach() {
+      if (attachShouldFail) throw new Error('Another debugger is already attached');
+    },
+    async detach() {},
+    async sendCommand(_t, method, params = {}) {
+      cdpCalls.push({ method, params });
+      if (method === 'Input.dispatchMouseEvent' && params?.type === 'mouseReleased') {
+        // Simulate async navigation committing 20ms after click
+        setTimeout(() => {
+          mock.tabs.get(10).url = 'https://example.com/next';
+          for (const fn of mock.updatedListeners) fn(10, { url: 'https://example.com/next', status: 'loading' }, mock.tabs.get(10));
+        }, 20);
+      }
+      if (method === 'Page.getLayoutMetrics') {
+        return { cssContentSize: { width: 1280, height: 12000 } };
+      }
+      if (method === 'Page.captureScreenshot') return { data: fakePng };
+      return {};
+    },
+    onEvent: { addListener() {} },
+    onDetach: { addListener() {} },
+  };
+  mock.api.scripting = {
+    executeScript: async ({ args = [] }) => {
+      const [fn] = args;
+      if (fn === 'getActionSnapshot') {
+        snapCalls++;
+        return [{ result: { value: { scrollX: 0, scrollY: 0, atTop: true, atBottom: false, atLeft: true, atRight: true, dialogs: 0, alerts: 0 } } }];
+      }
+      if (fn === 'showRefAnnotations') return [{ result: { value: { count: 1, marks: [{ mark: 1, ref: 'ref_1', role: 'button', name: 'OK' }] } } }];
+      if (fn === 'clearRefAnnotations') return [{ result: { value: { cleared: true } } }];
+      if (fn === 'hitTestPoint') return [{ result: { value: { warnings: [] } } }];
+      return [{ result: { width: 1280, height: 800, dpr: 2 } }];
+    },
+  };
+
+  const rt = createExtensionRuntime({ chromeApi: mock.api });
+  await rt.init();
+
+  // #13 & #14: async nav is caught in delta AND post-action DOM snapshot is skipped (only 1 beforeSnap call)
+  const clickRes = await rt.dispatchCommand('computer', { tabId: 10, action: 'left_click', coordinate: [40, 40] });
+  assert.equal(clickRes.delta.urlChanged, true);
+  assert.equal(clickRes.delta.toUrl, 'https://example.com/next');
+  assert.equal(snapCalls, 1);
+
+  // #15: annotate_refs uses CDP capture on active tab instead of stale captureVisibleTab
+  cdpCalls.length = 0;
+  const somShot = await rt.dispatchCommand('computer', { tabId: 10, action: 'screenshot', annotate_refs: true, format: 'png' });
+  assert.equal(somShot.refLegend.length, 1);
+  assert.ok(cdpCalls.some((c) => c.method === 'Page.captureScreenshot'));
+
+  // #19: full_page with DPR=2 passes clip.scale = 0.5
+  cdpCalls.length = 0;
+  await rt.dispatchCommand('computer', { tabId: 10, action: 'screenshot', full_page: true, format: 'png' });
+  const fullCall = cdpCalls.find((c) => c.method === 'Page.captureScreenshot');
+  assert.equal(fullCall.params.clip.scale, 0.5);
+
+  // #18: wait_for(network_idle) fails loudly when debugger attach fails (e.g. DevTools open)
+  await rt.cdpInput.detachAll();
+  attachShouldFail = true;
+  await assert.rejects(
+    () => rt.dispatchCommand('wait_for', { tabId: 10, network_idle: true, timeout_ms: 500 }),
+    /debugger attach failed/i,
+  );
+});
+
+
 
