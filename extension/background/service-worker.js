@@ -1723,12 +1723,30 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     throw new Error(`Unsupported computer action: ${action}`);
   }
 
-  async function dispatchCommand(method, params = {}) {
+  function sleepWithSignal(ms, signal) {
+    if (signal?.aborted) return Promise.resolve();
+    return new Promise((resolve) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener?.('abort', onAbort);
+        resolve();
+      }, ms);
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  async function dispatchCommand(method, params = {}, { signal } = {}) {
     // Transport-level staging for upload_image: no page access, so no permission prompt per chunk.
     if (stoppedByUser) {
       throw new Error(
         'Stopped by the user in Chrome. Do not retry: ask the user how to proceed (they can click Resume in the Antigravity side panel).',
       );
+    }
+    if (signal?.aborted) {
+      throw new Error(`Cancelled "${method}"`);
     }
     if (method === 'upload_chunk') return storeUploadChunk(params);
     const started = Date.now();
@@ -1739,7 +1757,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         tabUrl = tab.url || '';
       }
 
-      await permissions.check({ method, params, tabUrl });
+      await permissions.check({ method, params, tabUrl, signal });
 
       const AGENT_INTERACTION_METHODS = new Set([
         'computer',
@@ -2053,6 +2071,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
 
           while (Date.now() <= deadline) {
             if (stoppedByUser) throw new Error('Stopped by user during wait_for');
+            if (signal?.aborted) throw new Error('Cancelled during wait_for');
             const tab = await chrome.tabs.get(tabId).catch(() => null);
             const currentUrl = tab?.url || '';
             const urlOk = !url_includes || currentUrl.includes(String(url_includes));
@@ -2129,7 +2148,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
             }
             const remaining = deadline - Date.now();
             if (remaining <= 0) break;
-            await new Promise((r) => setTimeout(r, Math.min(stepMs, remaining)));
+            await sleepWithSignal(Math.min(stepMs, remaining), signal);
           }
 
           result = {
@@ -2174,6 +2193,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
             let matched = null;
             while (Date.now() <= deadline) {
               if (stoppedByUser) throw new Error('Stopped by user during downloads wait');
+              if (signal?.aborted) throw new Error('Cancelled during downloads wait');
               if (targetId !== null) {
                 // Attribution of a brand-new download is asynchronous: keep polling until it is the agent's.
                 matched = sessionDownloadIds.has(targetId) ? await refreshDownloadItem(targetId) : null;
@@ -2187,7 +2207,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
               }
               const remaining = deadline - Date.now();
               if (remaining <= 0) break;
-              await new Promise((r) => setTimeout(r, Math.min(150, remaining)));
+              await sleepWithSignal(Math.min(150, remaining), signal);
             }
             const done = Boolean(matched && matched.state === 'complete');
             const failed = Boolean(matched && matched.state === 'interrupted');
@@ -2217,19 +2237,24 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           const tabId = params.tabId;
           const message = String(params.message || '').trim();
           if (!message) throw new Error('request_user_action requires a non-empty message');
+          if (signal?.aborted) throw new Error('Cancelled during request_user_action');
           const timeoutMs = Math.min(300_000, Math.max(1_000, Number(params.timeout_ms) || 120_000));
           const requestId = `ua_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
           const startedWait = Date.now();
           if (params.focus_window !== false) {
             await tabManager.setTabFocus({ tabId, focus_window: true }).catch(() => {});
           }
+          const onAbort = () => resolvePendingUserAction(requestId, 'cancelled');
+          if (signal) signal.addEventListener('abort', onAbort, { once: true });
           const status = await new Promise((resolve) => {
             const timer = setTimeout(() => resolvePendingUserAction(requestId, 'timed_out'), timeoutMs);
             pendingUserActions.set(requestId, { tabId, message, resolve, timer });
             void deliverUserActionPrompt(requestId);
           }).finally(() => {
+            signal?.removeEventListener?.('abort', onAbort);
             chrome.tabs?.sendMessage?.(tabId, { type: 'agy:overlay-prompt-clear' })?.catch?.(() => {});
           });
+          if (signal?.aborted) throw new Error('Cancelled during request_user_action');
           result = {
             status,
             requestId,
@@ -2707,13 +2732,35 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     }
   }
 
+  const activeCommandControllers = new Map();
+
   async function onIncomingBridgeMessage(msg) {
-    if (!msg || msg.type !== 'command') return;
+    if (!msg) return;
+    if (msg.type === 'cancel') {
+      const controller = msg.id !== undefined ? activeCommandControllers.get(msg.id) : null;
+      if (controller && !controller.signal.aborted) {
+        controller.abort(new Error('Cancelled by client'));
+      }
+      return;
+    }
+    if (msg.type !== 'command') return;
+    const controller = new AbortController();
+    if (msg.id !== undefined) {
+      activeCommandControllers.set(msg.id, controller);
+    }
     try {
-      const result = await dispatchCommand(msg.method, msg.params || {});
-      sendBridgePayload({ id: msg.id, result });
+      const result = await dispatchCommand(msg.method, msg.params || {}, { signal: controller.signal });
+      if (!controller.signal.aborted) {
+        sendBridgePayload({ id: msg.id, result });
+      }
     } catch (err) {
-      sendBridgePayload({ id: msg.id, error: { message: err.message || String(err) } });
+      if (!controller.signal.aborted) {
+        sendBridgePayload({ id: msg.id, error: { message: err.message || String(err) } });
+      }
+    } finally {
+      if (msg.id !== undefined) {
+        activeCommandControllers.delete(msg.id);
+      }
     }
   }
 

@@ -14,8 +14,15 @@ function httpJsonRequest({
   headers = {},
   body,
   timeoutMs = 5000,
+  signal,
 }) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      const err = new Error(`Bridge HTTP ${method} ${path} cancelled`);
+      err.code = 'ABORT_ERR';
+      reject(err);
+      return;
+    }
     const endpoint = createConnection
       ? { createConnection }
       : socketPath
@@ -37,6 +44,19 @@ function httpJsonRequest({
       },
     });
 
+    const onAbort = () => {
+      const err = new Error(`Bridge HTTP ${method} ${path} cancelled`);
+      err.code = 'ABORT_ERR';
+      req.destroy(err);
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener?.('abort', onAbort);
+    };
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
     const timer = setTimeout(() => {
       req.destroy(new Error(`Bridge HTTP ${method} ${path} timed out`));
     }, timeoutMs);
@@ -46,7 +66,7 @@ function httpJsonRequest({
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => {
-        clearTimeout(timer);
+        cleanup();
         try {
           const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
           resolve({ statusCode: res.statusCode, data: parsed });
@@ -57,7 +77,7 @@ function httpJsonRequest({
     });
 
     req.on('error', (err) => {
-      clearTimeout(timer);
+      cleanup();
       reject(err);
     });
 
@@ -169,14 +189,21 @@ export class BridgeClient {
     return true;
   }
 
-  async _callHub(method, params, { timeoutMs, waitForExtensionMs }) {
+  async _callHub(method, params, { timeoutMs, waitForExtensionMs, signal } = {}) {
+    if (signal?.aborted) {
+      throw new Error(`Bridge RPC "${method}" cancelled`);
+    }
     await this.ensureHub();
     await this._maybeAdoptRemoteHub();
+    if (signal?.aborted) {
+      throw new Error(`Bridge RPC "${method}" cancelled`);
+    }
 
     if (this._ownedHub) {
       return this._ownedHub.callExtension(method, params, {
         timeoutMs,
         waitForExtensionMs,
+        signal,
       });
     }
 
@@ -194,15 +221,17 @@ export class BridgeClient {
         headers: { 'x-agy-bridge-token': state.token },
         body: { method, params, timeoutMs, waitForExtensionMs },
         timeoutMs: rpcHttpTimeoutMs,
+        signal,
       });
       // Hub restarted on the same socket with a rotated token: refresh state and retry once
-      if (rpcRes.statusCode === 401) {
+      if (rpcRes.statusCode === 401 && !signal?.aborted) {
         this._remoteState = null;
         await this.ensureHub();
         if (this._ownedHub) {
           return this._ownedHub.callExtension(method, params, {
             timeoutMs,
             waitForExtensionMs,
+            signal,
           });
         }
         state = this._remoteState;
@@ -216,12 +245,13 @@ export class BridgeClient {
           headers: { 'x-agy-bridge-token': state.token },
           body: { method, params, timeoutMs, waitForExtensionMs },
           timeoutMs: rpcHttpTimeoutMs,
+          signal,
         });
       }
     } catch (err) {
       // Only retry when the hub was unreachable (the command was never delivered). A timeout
       // or a reset after sending may mean it already ran: resending could click/submit twice.
-      if (!CONNECT_FAILURE_CODES.has(err.code)) throw err;
+      if (signal?.aborted || !CONNECT_FAILURE_CODES.has(err.code)) throw err;
       // Remote hub died; promote ourselves to hub owner and retry once
       this._remoteState = null;
       await this.ensureHub();
@@ -229,6 +259,7 @@ export class BridgeClient {
         return this._ownedHub.callExtension(method, params, {
           timeoutMs,
           waitForExtensionMs,
+          signal,
         });
       }
       state = this._remoteState;
@@ -242,15 +273,17 @@ export class BridgeClient {
         headers: { 'x-agy-bridge-token': state.token },
         body: { method, params, timeoutMs, waitForExtensionMs },
         timeoutMs: rpcHttpTimeoutMs,
+        signal,
       });
       // Hub restarted on the same socket with a rotated token: refresh state and retry once
-      if (rpcRes.statusCode === 401) {
+      if (rpcRes.statusCode === 401 && !signal?.aborted) {
         this._remoteState = null;
         await this.ensureHub();
         if (this._ownedHub) {
           return this._ownedHub.callExtension(method, params, {
             timeoutMs,
             waitForExtensionMs,
+            signal,
           });
         }
         state = this._remoteState;
@@ -264,6 +297,7 @@ export class BridgeClient {
           headers: { 'x-agy-bridge-token': state.token },
           body: { method, params, timeoutMs, waitForExtensionMs },
           timeoutMs: rpcHttpTimeoutMs,
+          signal,
         });
       }
     }
@@ -274,14 +308,15 @@ export class BridgeClient {
     return rpcRes.data.result;
   }
 
-  async callExtension(method, params = {}, { timeoutMs = 90_000 } = {}) {
+  async callExtension(method, params = {}, { timeoutMs = 90_000, signal } = {}) {
     try {
       return await this._callHub(method, params, {
         timeoutMs,
         waitForExtensionMs: this.waitForExtensionMs,
+        signal,
       });
     } catch (err) {
-      if (!this.autoLaunchBrowser || !isExtensionNotConnectedError(err)) {
+      if (signal?.aborted || !this.autoLaunchBrowser || !isExtensionNotConnectedError(err)) {
         throw err;
       }
       try {
@@ -292,6 +327,7 @@ export class BridgeClient {
       return this._callHub(method, params, {
         timeoutMs,
         waitForExtensionMs: this.browserLaunchTimeoutMs,
+        signal,
       });
     }
   }

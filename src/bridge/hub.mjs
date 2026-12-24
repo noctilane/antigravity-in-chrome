@@ -389,11 +389,19 @@ export class BridgeHub extends EventEmitter {
       });
       req.on('end', async () => {
         if (aborted) return;
+        const rpcAbort = new AbortController();
+        const onResClose = () => {
+          if (!res.writableEnded) {
+            rpcAbort.abort(new Error('Bridge RPC client disconnected'));
+          }
+        };
+        res.on('close', onResClose);
         try {
           const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
           const result = await this.callExtension(payload.method, payload.params, {
             timeoutMs: payload.timeoutMs,
             waitForExtensionMs: payload.waitForExtensionMs,
+            signal: rpcAbort.signal,
           });
           if (!res.writableEnded && !res.destroyed) {
             res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -404,6 +412,8 @@ export class BridgeHub extends EventEmitter {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ ok: false, error: err.message || String(err) }));
           }
+        } finally {
+          res.off('close', onResClose);
         }
       });
       return;
@@ -576,7 +586,7 @@ export class BridgeHub extends EventEmitter {
       if (msg.id !== undefined && this._pending.has(msg.id)) {
         const pending = this._pending.get(msg.id);
         this._pending.delete(msg.id);
-        clearTimeout(pending.timer);
+        pending.cleanup?.();
         if (msg.error) {
           pending.reject(new Error(typeof msg.error === 'string' ? msg.error : msg.error.message || 'Extension error'));
         } else {
@@ -603,7 +613,7 @@ export class BridgeHub extends EventEmitter {
   _rejectPendingForBrowser(browserId, reason) {
     for (const [id, entry] of this._pending.entries()) {
       if (entry.browserId === browserId) {
-        clearTimeout(entry.timer);
+        entry.cleanup?.();
         entry.reject(new Error(reason));
         this._pending.delete(id);
       }
@@ -612,33 +622,50 @@ export class BridgeHub extends EventEmitter {
 
   _rejectAllPending(reason) {
     for (const [id, entry] of this._pending.entries()) {
-      clearTimeout(entry.timer);
+      entry.cleanup?.();
       entry.reject(new Error(reason));
       this._pending.delete(id);
     }
   }
 
-  async waitForExtension(timeoutMs = 1500) {
+  async waitForExtension(timeoutMs = 1500, { signal } = {}) {
     if (this.isExtensionConnected) return true;
+    if (signal?.aborted) return false;
     if (timeoutMs <= 0) return false;
     return new Promise((resolve) => {
-      const onConn = () => {
+      const cleanup = () => {
         clearTimeout(timer);
+        this.off('extension:connected', onConn);
+        signal?.removeEventListener?.('abort', onAbort);
+      };
+      const onConn = () => {
+        cleanup();
         resolve(true);
       };
+      const onAbort = () => {
+        cleanup();
+        resolve(false);
+      };
       const timer = setTimeout(() => {
-        this.off('extension:connected', onConn);
+        cleanup();
         resolve(this.isExtensionConnected);
       }, timeoutMs);
       if (this.unrefTimers) timer.unref();
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
       this.once('extension:connected', onConn);
     });
   }
 
-  async callExtension(method, params = {}, { timeoutMs, waitForExtensionMs = 1500 } = {}) {
+  async callExtension(method, params = {}, { timeoutMs, waitForExtensionMs = 1500, signal } = {}) {
+    if (signal?.aborted) {
+      throw new Error(`Command "${method}" cancelled`);
+    }
     let activeEntry = this._getActiveEntry();
     if (!activeEntry) {
-      const connected = await this.waitForExtension(waitForExtensionMs);
+      const connected = await this.waitForExtension(waitForExtensionMs, { signal });
+      if (signal?.aborted) {
+        throw new Error(`Command "${method}" cancelled`);
+      }
       activeEntry = connected ? this._getActiveEntry() : null;
       if (!activeEntry) {
         throw new Error(
@@ -652,17 +679,44 @@ export class BridgeHub extends EventEmitter {
     const browserId = activeEntry.browserId;
 
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const onAbort = () => {
+        if (!this._pending.has(id)) return;
+        const entry = this._pending.get(id);
         this._pending.delete(id);
+        entry.cleanup?.();
+        try {
+          if (activeEntry.conn.readyState === 1) {
+            activeEntry.conn.send({ type: 'cancel', id });
+          }
+        } catch {
+          // ignore transport send error during cancel
+        }
+        reject(new Error(`Command "${method}" cancelled`));
+      };
+
+      const timer = setTimeout(() => {
+        if (!this._pending.has(id)) return;
+        const entry = this._pending.get(id);
+        this._pending.delete(id);
+        entry.cleanup?.();
         reject(new Error(`Timed out waiting for Chrome extension response to "${method}" (${effectiveTimeout}ms)`));
       }, effectiveTimeout);
       if (this.unrefTimers) timer.unref();
 
-      this._pending.set(id, { resolve, reject, timer, browserId });
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener?.('abort', onAbort);
+      };
+
+      if (signal) {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      this._pending.set(id, { resolve, reject, timer, cleanup, browserId });
       try {
         activeEntry.conn.send({ id, type: 'command', method, params });
       } catch (err) {
-        clearTimeout(timer);
+        cleanup();
         this._pending.delete(id);
         reject(err);
       }
