@@ -4,7 +4,7 @@ English | [한국어](./README.ko.md) | [日本語](./README.ja.md) | [简体中
 
 [Documentation & Interactive Tool Explorer →](https://noctilane.github.io/antigravity-in-chrome/)
 
-Lets Google Antigravity read and control your real Chromium browser directly over a local bridge. It ships as a Chrome extension (Manifest V3), a native/WebSocket bridge, a 34-tool MCP server, and an Antigravity plugin with skills.
+Lets Google Antigravity — or any standard MCP agent (Claude Code, Cursor, Codex CLI, Windsurf, Claude Desktop) — read and control your real Chromium browser directly over a local bridge. It ships as a Chrome extension (Manifest V3), a native/WebSocket bridge, a 34-tool MCP server with standard MCP `prompts` & `resources`, and an Antigravity-native plugin (subagents, lifecycle hooks, eager/lazy tool loading, capability-gated MCP Apps `ui://` views, and opt-in Sidecar reverse handoff).
 
 It works inside your everyday browser profile, so your logins and cookies stay available. The agent can only touch tabs in the blue **Antigravity** tab group, and drives background tabs via CDP focus emulation without stealing your active tab or window focus.
 
@@ -20,19 +20,40 @@ It works inside your everyday browser profile, so your logins and cookies stay a
 
 1. **Load the extension.** Open `chrome://extensions` (or `brave://extensions`, `edge://extensions`, etc.), turn on **Developer mode**, click **Load unpacked**, and select the `extension/` folder. The extension ID is always `ckbboikabkmdigmlfbejkkcefbahifjc`.
 
-2. **Register the native host and the plugin.**
+2. **Register the native host and connect your AI client.**
 
    ```bash
    npm run install:host
    ```
 
-   ```bash
-   npm run install:plugin
-   ```
+   - **Google Antigravity (recommended — full native plugin):**
 
-   The first command installs the Native Messaging manifest (and HKCU registry entries on Windows) for your installed Chromium browsers. The second links this folder into `~/.gemini/config/plugins/antigravity-in-chrome`, after which you can toggle the plugin in Antigravity's Customizations screen.
+     ```bash
+     npm run install:plugin
+     ```
+
+     Links this folder into `~/.gemini/config/plugins/antigravity-in-chrome`, activating the 34-tool MCP server (7 eager / 27 lazy tools, `timeout: 360`), custom subagents (`chrome-operator`, `chrome-qa`), lifecycle hooks (`SessionStart` bridge status & `Stop` cleanup guard), skills, and capability-gated MCP Apps (`ui://` interactive views in Antigravity App).
+
+   - **Other MCP clients (Claude Code, Claude Desktop, Cursor, Codex CLI, Windsurf, Generic):**
+
+     ```bash
+     npm run install:client -- <client>          # dry-run preview
+     npm run install:client -- <client> --write  # merge into config with .bak backup
+     ```
+
+     Supported targets: `antigravity`, `claude-code`, `claude-desktop`, `cursor`, `codex`, `windsurf`, `generic`. All standard MCP clients get the exact 34 tools plus MCP `prompts` (`shortcut:<name>`) and `resources` (`chrome://status`, `chrome://tabs`), with Antigravity-only UI tools strictly hidden.
 
 3. **Check the connection.** Click the extension icon to open the side panel. The badge should read **Connected**.
+
+### Optional: Chrome → Antigravity Reverse Handoff (Sidecar)
+
+To show **Ask Antigravity** and **Send Demo to Antigravity** buttons inside Chrome's Side Panel (which open a new Antigravity conversation via `agentapi` with untrusted-data framing), install the opt-in global sidecar:
+
+```bash
+npm run install:sidecar
+```
+
+Then enable **Antigravity in Chrome Handoff** under Antigravity App → **Automations**. Without this sidecar connected, those buttons stay hidden so non-Antigravity MCP clients keep a clean UI.
 
 ### Optional: WebSocket fallback
 
@@ -87,6 +108,7 @@ Parameters are listed in [tools-reference.md](./skills/antigravity-in-chrome/ref
 | `AGY_CHROME_BINARY` | Browser binary to launch. |
 | `AGY_CHROME_PORT` | WebSocket fallback port (default `47321`). |
 | `AGY_CHROME_STATE_DIR` | Where bridge state and the pairing key are stored (default `~/.antigravity-in-chrome`). |
+| `AGY_CHROME_CONFIRM_DOMAINS` | Comma-separated production domains guarded by the opt-in `chrome-prod-domain-guard` `PreToolUse` hook in `hooks.json` (`force_ask`). |
 
 ## Security
 
