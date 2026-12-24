@@ -215,3 +215,103 @@ test('P1-6: showRefAnnotations draws numbered badges and handleComputer always c
   await rt.cdpInput.detachAll();
 });
 
+test('P1-7: getActionSnapshot reports scroll reach and performComputerInput attaches compact action deltas', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const src = fs.readFileSync(new URL('../extension/content/dom-agent.js', import.meta.url), 'utf8');
+  const sandbox = {};
+  vm.runInNewContext(src, sandbox);
+
+  let scrollY = 0;
+  let dialogOpen = false;
+  const dialogNode = { nodeType: 1, tagName: 'DIV', attrs: { role: 'dialog' }, getAttribute: (k) => (k === 'role' ? 'dialog' : null) };
+  const doc = {
+    body: { nodeType: 1, tagName: 'BODY', scrollWidth: 1280, scrollHeight: 2000 },
+    documentElement: { nodeType: 1, tagName: 'HTML', clientWidth: 1280, clientHeight: 800, scrollWidth: 1280, scrollHeight: 2000 },
+    defaultView: {
+      location: { href: 'https://example.com/list' },
+      innerWidth: 1280,
+      innerHeight: 800,
+      get scrollX() { return 0; },
+      get scrollY() { return scrollY; },
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    },
+    querySelectorAll: (sel) => (sel.includes('dialog') && dialogOpen ? [dialogNode] : []),
+  };
+  const agent = sandbox.__agyCreateDomAgent(doc);
+  const s0 = agent.getActionSnapshot();
+  assert.equal(s0.atTop, true);
+  assert.equal(s0.atBottom, false);
+  assert.equal(s0.dialogs, 0);
+
+  scrollY = 1200;
+  dialogOpen = true;
+  const s1 = agent.getActionSnapshot();
+  assert.equal(s1.atTop, false);
+  assert.equal(s1.atBottom, true);
+  assert.equal(s1.dialogs, 1);
+
+  const { createExtensionRuntime } = await import('../extension/background/service-worker.js');
+  const tabs = new Map([[10, { id: 10, url: 'https://example.com/a', groupId: 5, windowId: 1, status: 'complete' }]]);
+  let snapCount = 0;
+  const api = {
+    runtime: { id: 'ckbboikabkmdigmlfbejkkcefbahifjc', sendMessage: async () => {}, onMessage: { addListener() {} } },
+    storage: { local: { async get() { return {}; }, async set() {}, async remove() {} } },
+    alarms: { create() {}, onAlarm: { addListener() {} } },
+    sidePanel: { setPanelBehavior: async () => {} },
+    action: { setBadgeText() {}, setBadgeBackgroundColor() {} },
+    tabGroups: { async get(id) { return { id, title: 'Antigravity' }; }, async query() { return [{ id: 5, title: 'Antigravity' }]; }, async update() {} },
+    windows: { async get() { return { id: 1, type: 'normal' }; }, async update() {} },
+    tabs: {
+      async get(id) { return tabs.get(id); },
+      async query() { return [...tabs.values()]; },
+      async sendMessage() {},
+      onCreated: { addListener() {} },
+      onRemoved: { addListener() {} },
+      onUpdated: { addListener() {}, removeListener() {} },
+    },
+    debugger: {
+      async attach() {},
+      async detach() {},
+      async sendCommand(_t, method, params) {
+        if (method === 'Input.dispatchMouseEvent' && params?.type === 'mouseReleased') {
+          tabs.get(10).url = 'https://example.com/b';
+        }
+        return {};
+      },
+      onEvent: { addListener() {} },
+      onDetach: { addListener() {} },
+    },
+    scripting: {
+      executeScript: async ({ args = [] }) => {
+        const [fn] = args;
+        if (fn === 'getActionSnapshot') {
+          snapCount++;
+          // calls 1-2: scroll before/after; calls 3-4: click before/after
+          if (snapCount === 1) return [{ result: { value: { scrollX: 0, scrollY: 0, atTop: true, atBottom: false, atLeft: true, atRight: true, dialogs: 0, alerts: 0 } } }];
+          if (snapCount === 2) return [{ result: { value: { scrollX: 0, scrollY: 360, atTop: false, atBottom: false, atLeft: true, atRight: true, dialogs: 0, alerts: 0 } } }];
+          if (snapCount === 3) return [{ result: { value: { scrollX: 0, scrollY: 360, atTop: false, atBottom: false, atLeft: true, atRight: true, dialogs: 0, alerts: 0 } } }];
+          return [{ result: { value: { scrollX: 0, scrollY: 360, atTop: false, atBottom: false, atLeft: true, atRight: true, dialogs: 1, alerts: 0 } } }];
+        }
+        if (fn === 'hitTestPoint') return [{ result: { value: { warnings: [] } } }];
+        return [{ result: { width: 1280, height: 800 } }];
+      },
+    },
+  };
+  const rt = createExtensionRuntime({ chromeApi: api });
+  await rt.init();
+
+  const scrollRes = await rt.dispatchCommand('computer', { tabId: 10, action: 'scroll', scroll_direction: 'down', scroll_amount: 3 });
+  assert.equal(scrollRes.scrolled, true);
+  assert.deepEqual(scrollRes.scrollDelta, { x: 0, y: 360 });
+  assert.equal(scrollRes.atTop, false);
+
+  const clickRes = await rt.dispatchCommand('computer', { tabId: 10, action: 'left_click', coordinate: [50, 50] });
+  assert.equal(clickRes.delta.urlChanged, true);
+  assert.equal(clickRes.delta.fromUrl, 'https://example.com/a');
+  assert.equal(clickRes.delta.toUrl, 'https://example.com/b');
+  assert.equal(clickRes.delta.dialogsDelta, 1);
+  await rt.cdpInput.detachAll();
+});
+
+

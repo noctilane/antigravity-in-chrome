@@ -1283,6 +1283,47 @@
       return { count: marks.length, marks };
     }
 
+    function getActionSnapshot() {
+      const win = doc.defaultView || globalScope;
+      const de = doc.documentElement || {};
+      const body = doc.body || {};
+      const vw = Number(win.innerWidth || de.clientWidth || 0);
+      const vh = Number(win.innerHeight || de.clientHeight || 0);
+      const scrollX = Math.round(Number(win.scrollX ?? win.pageXOffset ?? de.scrollLeft ?? 0));
+      const scrollY = Math.round(Number(win.scrollY ?? win.pageYOffset ?? de.scrollTop ?? 0));
+      const scrollWidth = Math.round(Math.max(Number(de.scrollWidth || 0), Number(body.scrollWidth || 0), vw));
+      const scrollHeight = Math.round(Math.max(Number(de.scrollHeight || 0), Number(body.scrollHeight || 0), vh));
+      const maxScrollX = Math.max(0, scrollWidth - vw);
+      const maxScrollY = Math.max(0, scrollHeight - vh);
+
+      let dialogs = 0;
+      let alerts = 0;
+      if (typeof doc.querySelectorAll === 'function') {
+        for (const el of queryAllDeep(doc, '[role="dialog"],[role="alertdialog"],[role="menu"],dialog[open]')) {
+          if (isRendered(el)) dialogs++;
+        }
+        for (const el of queryAllDeep(doc, '[role="alert"]')) {
+          if (isRendered(el)) alerts++;
+        }
+      }
+
+      return {
+        url: win.location?.href || '',
+        scrollX,
+        scrollY,
+        scrollWidth,
+        scrollHeight,
+        viewportWidth: vw,
+        viewportHeight: vh,
+        atTop: scrollY <= 1,
+        atBottom: scrollY >= maxScrollY - 1,
+        atLeft: scrollX <= 1,
+        atRight: scrollX >= maxScrollX - 1,
+        dialogs,
+        alerts,
+      };
+    }
+
     return {
       readPage: withCallCache(readPage),
       findElements: withCallCache(findElements),
@@ -1298,6 +1339,7 @@
       resolveRef,
       showRefAnnotations,
       clearRefAnnotations,
+      getActionSnapshot,
     };
   }
 

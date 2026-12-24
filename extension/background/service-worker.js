@@ -1087,6 +1087,74 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     }
 
     const withWarnings = (res) => (warnings.length > 0 && res && typeof res === 'object' ? { ...res, warnings } : res);
+    const trackDelta =
+      action === 'left_click' ||
+      action === 'right_click' ||
+      action === 'middle_click' ||
+      action === 'double_click' ||
+      action === 'triple_click' ||
+      action === 'left_click_drag' ||
+      action === 'key';
+    const trackScroll = action === 'scroll';
+    const actionStartedAt = Date.now();
+    let beforeSnap = null;
+    if (trackDelta || trackScroll) {
+      beforeSnap = await callAgent(tabId, 'getActionSnapshot', {}).catch(() => null);
+    }
+    const beforeTabUrl = trackDelta ? (await chrome.tabs.get(tabId).catch(() => null))?.url || '' : '';
+
+    const enrichResult = async (rawRes) => {
+      let out = withWarnings(rawRes);
+      if (!out || typeof out !== 'object') return out;
+      if (trackScroll && beforeSnap && typeof beforeSnap.scrollY === 'number') {
+        const afterSnap = await callAgent(tabId, 'getActionSnapshot', {}).catch(() => null);
+        if (afterSnap && typeof afterSnap.scrollY === 'number') {
+          const dx = Math.round(afterSnap.scrollX - beforeSnap.scrollX);
+          const dy = Math.round(afterSnap.scrollY - beforeSnap.scrollY);
+          out = {
+            ...out,
+            scrolled: dx !== 0 || dy !== 0,
+            scrollDelta: { x: dx, y: dy },
+            scrollX: afterSnap.scrollX,
+            scrollY: afterSnap.scrollY,
+            atTop: Boolean(afterSnap.atTop),
+            atBottom: Boolean(afterSnap.atBottom),
+            atLeft: Boolean(afterSnap.atLeft),
+            atRight: Boolean(afterSnap.atRight),
+          };
+        }
+      }
+      if (trackDelta) {
+        const afterTabUrl = (await chrome.tabs.get(tabId).catch(() => null))?.url || '';
+        const newTabs = tabManager.getRecentChildTabs({ sinceTs: actionStartedAt, openerTabId: tabId });
+        const afterSnap = beforeSnap ? await callAgent(tabId, 'getActionSnapshot', {}).catch(() => null) : null;
+        const urlChanged = Boolean(beforeTabUrl && afterTabUrl && afterTabUrl !== beforeTabUrl);
+        const dialogDelta =
+          beforeSnap && afterSnap && typeof afterSnap.dialogs === 'number' && typeof beforeSnap.dialogs === 'number'
+            ? afterSnap.dialogs - beforeSnap.dialogs
+            : 0;
+        const alertDelta =
+          beforeSnap && afterSnap && typeof afterSnap.alerts === 'number' && typeof beforeSnap.alerts === 'number'
+            ? afterSnap.alerts - beforeSnap.alerts
+            : 0;
+        if (urlChanged || newTabs.length > 0 || dialogDelta !== 0 || alertDelta !== 0) {
+          const delta = {};
+          if (urlChanged) {
+            delta.urlChanged = true;
+            delta.fromUrl = beforeTabUrl;
+            delta.toUrl = afterTabUrl;
+          }
+          if (newTabs.length > 0) {
+            delta.newTabs = newTabs.map((t) => ({ tabId: t.tabId, url: t.url, isPopup: Boolean(t.isPopup) }));
+          }
+          if (dialogDelta !== 0) delta.dialogsDelta = dialogDelta;
+          if (alertDelta !== 0) delta.alertsDelta = alertDelta;
+          out = { ...out, delta };
+        }
+      }
+      return out;
+    };
+
     const modMask = parseModifierMask(modifiers);
     const cfg = getEffectiveConfig(tabId);
     const humanize = cfg.humanize
@@ -1099,14 +1167,14 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       : null;
 
     try {
-      if (action === 'left_click') return withWarnings(await cdpInput.mouseClick(tabId, { x, y, button: 'left', clickCount: 1, modifiers: modMask, humanize }));
-      if (action === 'right_click') return withWarnings(await cdpInput.mouseClick(tabId, { x, y, button: 'right', clickCount: 1, modifiers: modMask, humanize }));
-      if (action === 'middle_click') return withWarnings(await cdpInput.mouseClick(tabId, { x, y, button: 'middle', clickCount: 1, modifiers: modMask, humanize }));
-      if (action === 'double_click') return withWarnings(await cdpInput.mouseClick(tabId, { x, y, button: 'left', clickCount: 2, modifiers: modMask, humanize }));
-      if (action === 'triple_click') return withWarnings(await cdpInput.mouseClick(tabId, { x, y, button: 'left', clickCount: 3, modifiers: modMask, humanize }));
+      if (action === 'left_click') return await enrichResult(await cdpInput.mouseClick(tabId, { x, y, button: 'left', clickCount: 1, modifiers: modMask, humanize }));
+      if (action === 'right_click') return await enrichResult(await cdpInput.mouseClick(tabId, { x, y, button: 'right', clickCount: 1, modifiers: modMask, humanize }));
+      if (action === 'middle_click') return await enrichResult(await cdpInput.mouseClick(tabId, { x, y, button: 'middle', clickCount: 1, modifiers: modMask, humanize }));
+      if (action === 'double_click') return await enrichResult(await cdpInput.mouseClick(tabId, { x, y, button: 'left', clickCount: 2, modifiers: modMask, humanize }));
+      if (action === 'triple_click') return await enrichResult(await cdpInput.mouseClick(tabId, { x, y, button: 'left', clickCount: 3, modifiers: modMask, humanize }));
       if (action === 'hover') return withWarnings(await cdpInput.mouseHover(tabId, { x, y, modifiers: modMask, humanize }));
       if (action === 'left_click_drag') {
-        return withWarnings(
+        return await enrichResult(
           await cdpInput.mouseDrag(tabId, {
             startX: start_coordinate[0],
             startY: start_coordinate[1],
@@ -1118,10 +1186,10 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         );
       }
       if (action === 'scroll') {
-        return await cdpInput.scroll(tabId, { x, y, direction: scroll_direction, amount: scroll_amount, humanize });
+        return await enrichResult(await cdpInput.scroll(tabId, { x, y, direction: scroll_direction, amount: scroll_amount, humanize }));
       }
       if (action === 'type') return await cdpInput.typeText(tabId, text || '', { humanize });
-      if (action === 'key') return await cdpInput.pressKey(tabId, text || 'Enter', modifiers, repeat);
+      if (action === 'key') return await enrichResult(await cdpInput.pressKey(tabId, text || 'Enter', modifiers, repeat));
     } catch (err) {
       if (err instanceof DialogOpenedError) {
         return {
@@ -1131,7 +1199,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         };
       }
       // Fallback to content-script synthetic action if debugger attachment is restricted
-      return callAgent(tabId, 'syntheticDomAction', agentParams, { frameId });
+      return await enrichResult(await callAgent(tabId, 'syntheticDomAction', agentParams, { frameId }));
     }
 
     throw new Error(`Unsupported computer action: ${action}`);
