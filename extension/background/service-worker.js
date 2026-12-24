@@ -251,7 +251,17 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
   }
 
   const permissions = new PermissionController({ storage, onStateChange: broadcastState });
-  const tabManager = new TabGroupManager({ chromeApi: chrome });
+  const tabManager = new TabGroupManager({
+    chromeApi: chrome,
+    onChildTabAdopted: (info) => {
+      recordDebug({
+        kind: 'tool',
+        tabId: info.tabId,
+        message: `auto-adopted ${info.isPopup ? 'popup' : 'child tab'} #${info.tabId} opened by #${info.openerTabId}`,
+      });
+      broadcastState();
+    },
+  });
   const cdpInput = new CdpInputController({
     chromeApi: chrome,
     imageScaler,
@@ -1728,7 +1738,12 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       await storage?.set?.({ browserId });
     }
 
+    chrome.tabs?.onCreated?.addListener?.((tab) => {
+      void tabManager.handleTabCreated(tab).catch(() => {});
+    });
+
     chrome.tabs?.onRemoved?.addListener?.((tabId) => {
+      tabManager.handleTabRemoved(tabId);
       tabConfigs.delete(tabId);
       tabRngs.delete(tabId);
       auditSession.activeTabs.delete(tabId);

@@ -1,11 +1,15 @@
 const GROUP_TITLE = 'Antigravity';
 const GROUP_COLOR = 'blue';
+const MAX_RECENT_CHILD_TABS = 50;
 
 export class TabGroupManager {
-  constructor({ chromeApi, domPollTimeoutMs = 1500 }) {
+  constructor({ chromeApi, domPollTimeoutMs = 1500, onChildTabAdopted } = {}) {
     this.chrome = chromeApi;
     this._cachedGroupId = null;
     this.domPollTimeoutMs = domPollTimeoutMs;
+    this._managedPopups = new Set(); // popup window tabIds (Chrome cannot tab-group type:"popup" windows)
+    this._recentChildTabs = []; // { tabId, openerTabId, url, title, isPopup, ts }
+    this._onChildTabAdopted = typeof onChildTabAdopted === 'function' ? onChildTabAdopted : null;
   }
 
   async findExistingGroupId() {
@@ -28,18 +32,89 @@ export class TabGroupManager {
     return null;
   }
 
+  async isManagedTabId(tabId) {
+    if (tabId === undefined || tabId === null) return false;
+    if (this._managedPopups.has(tabId)) return true;
+    try {
+      const tab = await this.chrome.tabs.get(tabId);
+      if (!tab) return false;
+      const groupId = await this.findExistingGroupId();
+      return groupId !== null && tab.groupId === groupId;
+    } catch {
+      return false;
+    }
+  }
+
   async attachTab(tabId) {
     const existingGroupId = await this.findExistingGroupId();
     const groupOpts = existingGroupId !== null ? { groupId: existingGroupId, tabIds: [tabId] } : { tabIds: [tabId] };
     const groupId = await this.chrome.tabs.group(groupOpts);
     this._cachedGroupId = groupId;
+    this._managedPopups.delete(tabId);
     await this.chrome.tabGroups?.update?.(groupId, { title: GROUP_TITLE, color: GROUP_COLOR, collapsed: false });
     return groupId;
   }
 
   async detachTab(tabId) {
+    if (this._managedPopups.delete(tabId)) {
+      return { detached: true, tabId, isPopup: true };
+    }
     await this.chrome.tabs.ungroup(tabId);
     return { detached: true, tabId };
+  }
+
+  async handleTabCreated(tab) {
+    if (!tab || typeof tab.id !== 'number' || typeof tab.openerTabId !== 'number') {
+      return { adopted: false };
+    }
+    const openerManaged = await this.isManagedTabId(tab.openerTabId);
+    if (!openerManaged) {
+      return { adopted: false };
+    }
+
+    let isPopup = false;
+    try {
+      if (tab.windowId !== undefined && this.chrome.windows?.get) {
+        const win = await this.chrome.windows.get(tab.windowId).catch(() => null);
+        if (win?.type === 'popup' || win?.type === 'app') {
+          isPopup = true;
+        }
+      }
+      if (!isPopup) {
+        await this.attachTab(tab.id);
+      } else {
+        this._managedPopups.add(tab.id);
+      }
+    } catch {
+      // Chrome rejects tabs.group on popup windows without a tab strip; track as managed popup.
+      isPopup = true;
+      this._managedPopups.add(tab.id);
+    }
+
+    const record = {
+      tabId: tab.id,
+      openerTabId: tab.openerTabId,
+      url: tab.url || tab.pendingUrl || '',
+      title: tab.title || '',
+      isPopup,
+      ts: Date.now(),
+    };
+    this._recentChildTabs.push(record);
+    if (this._recentChildTabs.length > MAX_RECENT_CHILD_TABS) {
+      this._recentChildTabs.shift();
+    }
+    this._onChildTabAdopted?.(record);
+    return { adopted: true, ...record };
+  }
+
+  handleTabRemoved(tabId) {
+    this._managedPopups.delete(tabId);
+  }
+
+  getRecentChildTabs({ sinceTs = 0, openerTabId } = {}) {
+    return this._recentChildTabs.filter(
+      (c) => c.ts >= sinceTs && (openerTabId === undefined || c.openerTabId === openerTabId),
+    );
   }
 
   async getContext({ createIfEmpty = false, includeAllTabs = false } = {}) {
@@ -47,31 +122,48 @@ export class TabGroupManager {
     let groupedTabs =
       groupId !== null ? await this.chrome.tabs.query({ groupId }) : [];
 
-    if (groupedTabs.length === 0 && createIfEmpty) {
+    const popupTabs = [];
+    for (const popupId of [...this._managedPopups]) {
+      try {
+        const t = await this.chrome.tabs.get(popupId);
+        if (t && (groupId === null || t.groupId !== groupId)) {
+          popupTabs.push(t);
+        } else if (!t) {
+          this._managedPopups.delete(popupId);
+        }
+      } catch {
+        this._managedPopups.delete(popupId);
+      }
+    }
+
+    if (groupedTabs.length === 0 && popupTabs.length === 0 && createIfEmpty) {
       const created = await this.createTab({ url: 'about:blank', active: true });
       groupId = created.groupId;
       groupedTabs = [await this.chrome.tabs.get(created.tabId)];
     }
 
-    const formatTab = (t) => ({
+    const formatTab = (t, isPopup = false) => ({
       tabId: t.id,
       title: t.title || '',
       url: t.url || t.pendingUrl || '',
       active: Boolean(t.active),
       groupId: t.groupId ?? -1,
       windowId: t.windowId,
-      managed: groupId !== null && t.groupId === groupId,
+      managed: isPopup || (groupId !== null && t.groupId === groupId),
+      ...(isPopup ? { isPopup: true, openerTabId: t.openerTabId } : {}),
     });
 
     const result = {
       groupTitle: GROUP_TITLE,
       groupId,
-      tabs: groupedTabs.map(formatTab),
+      tabs: [...groupedTabs.map((t) => formatTab(t, false)), ...popupTabs.map((t) => formatTab(t, true))],
     };
 
     if (includeAllTabs) {
       const all = await this.chrome.tabs.query({ lastFocusedWindow: true });
-      result.otherTabs = all.filter((t) => t.groupId !== groupId).map(formatTab);
+      result.otherTabs = all
+        .filter((t) => t.groupId !== groupId && !this._managedPopups.has(t.id))
+        .map((t) => formatTab(t, false));
     }
     return result;
   }
@@ -95,6 +187,7 @@ export class TabGroupManager {
     if (detachOnly) {
       return this.detachTab(tabId);
     }
+    this._managedPopups.delete(tabId);
     await this.chrome.tabs.remove(tabId);
     return { closed: true, tabId };
   }
@@ -102,6 +195,9 @@ export class TabGroupManager {
   async ensureManagedTab(tabId) {
     const tab = await this.chrome.tabs.get(tabId);
     if (!tab) throw new Error(`Tab ${tabId} does not exist`);
+    if (this._managedPopups.has(tabId)) {
+      return tab;
+    }
     const groupId = await this.findExistingGroupId();
     if (groupId === null || tab.groupId !== groupId) {
       throw new Error(
