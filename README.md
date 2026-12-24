@@ -1,6 +1,8 @@
 # Antigravity in Chrome
 
-English | [한국어](./README.ko.md)
+English | [한국어](./README.ko.md) | [日本語](./README.ja.md) | [简体中文](./README.zh-CN.md) | [繁體中文](./README.zh-TW.md) | [Español](./README.es.md) | [Français](./README.fr.md) | [Deutsch](./README.de.md) | [Português (BR)](./README.pt-BR.md) | [Русский](./README.ru.md)
+
+[Documentation & Interactive Tool Explorer →](https://noctilane.github.io/antigravity-in-chrome/)
 
 Lets Google Antigravity read and control your real Chromium browser, the way Claude in Chrome does. It ships as a Chrome extension (Manifest V3), a local bridge, an MCP server, and an Antigravity plugin with skills.
 

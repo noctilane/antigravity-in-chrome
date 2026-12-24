@@ -1,6 +1,8 @@
 # Antigravity in Chrome
 
-[English](./README.md) | 한국어
+[English](./README.md) | 한국어 | [日本語](./README.ja.md) | [简体中文](./README.zh-CN.md) | [繁體中文](./README.zh-TW.md) | [Español](./README.es.md) | [Français](./README.fr.md) | [Deutsch](./README.de.md) | [Português (BR)](./README.pt-BR.md) | [Русский](./README.ru.md)
+
+[문서 사이트 및 인터랙티브 도구 탐색기 →](https://noctilane.github.io/antigravity-in-chrome/?lang=ko)
 
 Google Antigravity가 사용자의 실제 Chromium 브라우저를 읽고 조작할 수 있게 해 줍니다. Claude in Chrome과 같은 역할입니다. Chrome 확장 프로그램(Manifest V3), 로컬 브리지, MCP 서버, Antigravity 플러그인과 스킬로 구성됩니다.
 

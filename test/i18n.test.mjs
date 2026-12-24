@@ -42,3 +42,30 @@ test('Every message key referenced by the extension exists', () => {
   assert.ok(refs.size > 40, `found ${refs.size} references`);
   for (const key of refs) assert.ok(messages.en[key], `missing en message: ${key}`);
 });
+
+test('Every major-language README exists and cross-links cleanly', () => {
+  const ROOT = path.join(EXT, '..');
+  const readmes = [
+    'README.md',
+    'README.ko.md',
+    'README.ja.md',
+    'README.zh-CN.md',
+    'README.zh-TW.md',
+    'README.es.md',
+    'README.fr.md',
+    'README.de.md',
+    'README.pt-BR.md',
+    'README.ru.md',
+  ];
+  for (const file of readmes) {
+    const full = path.join(ROOT, file);
+    assert.ok(fs.existsSync(full), `missing ${file}`);
+    const content = fs.readFileSync(full, 'utf8');
+    assert.match(content, /https:\/\/noctilane\.github\.io\/antigravity-in-chrome\//, `${file} should link to GitHub Pages`);
+    for (const target of readmes) {
+      if (target === file) continue;
+      assert.ok(content.includes(`./${target}`), `${file} missing link to ./${target}`);
+    }
+  }
+});
+
