@@ -595,28 +595,66 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
 
   async function getFrameOffset(tabId, frameId, frameUrl = '') {
     if (!frameId) return { x: 0, y: 0, resolved: true };
+
+    // Primary path: tag target frame's documentElement and resolve exact ancestor iframe chain via CDP.
+    // Handles duplicate src iframes and nested iframes accurately.
+    if (chrome.debugger) {
+      const token = `agyfp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      let tagged = false;
+      try {
+        const tagRes = await execInFrames(
+          tabId,
+          (t) => {
+            if (!document?.documentElement) return false;
+            document.documentElement.setAttribute('data-agy-frame-probe', t);
+            return true;
+          },
+          [token],
+          { frameIds: [frameId], timeoutMs: 1500 },
+        );
+        tagged = Boolean(tagRes?.[0]?.result);
+        if (tagged) {
+          const cdpOffset = await cdpInput.resolveFrameOffset(tabId, token);
+          if (cdpOffset?.resolved) return cdpOffset;
+        }
+      } catch {
+        // Fall through to unique-src heuristic when debugger is unavailable (e.g. DevTools open)
+      } finally {
+        if (tagged) {
+          await execInFrames(
+            tabId,
+            () => document?.documentElement?.removeAttribute('data-agy-frame-probe'),
+            [],
+            { frameIds: [frameId], timeoutMs: 1000 },
+          ).catch(() => {});
+        }
+      }
+    }
+
+    // Fallback when CDP is unavailable: only accept a unique URL match in top document (never guess duplicates).
     try {
       const res = await execInContent(
         tabId,
         (targetUrl) => {
           const iframes = [...document.querySelectorAll('iframe, frame')];
-          for (const frame of iframes) {
+          if (!targetUrl) return { x: 0, y: 0, resolved: false };
+          const matches = iframes.filter((frame) => {
             const src = frame.getAttribute('src') || frame.src || '';
-            let matches = false;
-            if (targetUrl && src) {
-              try {
-                matches = new URL(src, location.href).href === targetUrl || src === targetUrl;
-              } catch {
-                matches = src === targetUrl;
-              }
+            if (!src) return false;
+            try {
+              return new URL(src, location.href).href === targetUrl || src === targetUrl;
+            } catch {
+              return src === targetUrl;
             }
-            if (!matches && iframes.length === 1) matches = true;
-            if (matches) {
-              const r = frame.getBoundingClientRect();
-              return { x: Math.round(r.left), y: Math.round(r.top), resolved: true };
-            }
-          }
-          return { x: 0, y: 0, resolved: false };
+          });
+          if (matches.length !== 1) return { x: 0, y: 0, resolved: false };
+          const frame = matches[0];
+          const r = frame.getBoundingClientRect();
+          return {
+            x: Math.round(r.left + (frame.clientLeft || 0)),
+            y: Math.round(r.top + (frame.clientTop || 0)),
+            resolved: true,
+          };
         },
         [frameUrl],
         'ISOLATED',
@@ -1061,10 +1099,11 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         let offY = 0;
         if (frameId !== 0) {
           const offset = await getFrameOffset(tabId, frameId, located.frameUrl || '');
-          if (offset.resolved) {
-            offX = offset.x;
-            offY = offset.y;
+          if (!offset.resolved) {
+            throw new Error(`Could not resolve viewport offset for iframe element "${params.ref}"`);
           }
+          offX = offset.x;
+          offY = offset.y;
         }
         const x0 = Math.max(0, Math.floor(located.rect.x + offX));
         const y0 = Math.max(0, Math.floor(located.rect.y + offY));
@@ -1500,6 +1539,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
               allMatches.push(entry);
             }
           }
+          allMatches.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
           const limited = allMatches.slice(0, 20);
           result = { query: params.query, count: limited.length, matches: limited };
           break;

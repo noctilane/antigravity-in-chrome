@@ -366,3 +366,120 @@ test('Review #12: blocked iframe domain is omitted from read_page/find and rejec
   );
 });
 
+test('Review #7: CDP resolveFrameOffset sums nested/duplicate-src iframe chain and ref screenshot throws if unresolved', async () => {
+  const mock = createBaseChromeMock();
+  let lastToken = '';
+  mock.api.scripting = {
+    executeScript: async ({ target, func, args = [] }) => {
+      const src = func.toString();
+      if (src.includes('data-agy-frame-probe') && args[0]) {
+        lastToken = args[0];
+        return [{ frameId: target.frameIds[0], result: true }];
+      }
+      if (src.includes('removeAttribute')) return [{ frameId: target.frameIds[0], result: null }];
+      if (target.frameIds?.[0] === 22 && args.length === 0) return [{ frameId: 22, result: 'https://widget.example/box' }];
+      if (args[0] === 'locatePoint') {
+        return [{ frameId: 22, result: { value: { found: true, x: 10, y: 15, rect: { x: 5, y: 5, width: 20, height: 20 }, frameUrl: 'https://widget.example/box' } } }];
+      }
+      return [{ frameId: 0, result: { x: 0, y: 0, resolved: false } }];
+    },
+  };
+  let resolveViaCdp = true;
+  mock.api.debugger.sendCommand = async (_t, method, params = {}) => {
+    if (method === 'DOM.getDocument') {
+      if (!resolveViaCdp) return { root: { nodeName: '#document', children: [] } };
+      return {
+        root: {
+          nodeName: '#document',
+          children: [
+            // First duplicate widget iframe (ignored because no probe token)
+            { nodeName: 'IFRAME', backendNodeId: 101, contentDocument: { nodeName: '#document', children: [{ nodeName: 'HTML', attributes: [] }] } },
+            // Second duplicate widget iframe containing a nested iframe with our probe token!
+            {
+              nodeName: 'IFRAME',
+              backendNodeId: 102,
+              contentDocument: {
+                nodeName: '#document',
+                children: [
+                  {
+                    nodeName: 'IFRAME',
+                    backendNodeId: 103,
+                    contentDocument: {
+                      nodeName: '#document',
+                      children: [{ nodeName: 'HTML', attributes: ['data-agy-frame-probe', lastToken] }],
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      };
+    }
+    if (method === 'Page.getLayoutMetrics') return { cssVisualViewport: { pageX: 0, pageY: 50 } };
+    if (method === 'DOM.getBoxModel') {
+      if (params.backendNodeId === 102) return { model: { content: [200, 150, 500, 150, 500, 450, 200, 450] } };
+      if (params.backendNodeId === 103) return { model: { content: [40, 30, 240, 30, 240, 230, 40, 230] } };
+    }
+    return {};
+  };
+
+  const rt = createExtensionRuntime({ chromeApi: mock.api });
+  await rt.init();
+  const clicked = await rt.dispatchCommand('computer', { tabId: 10, action: 'left_click', ref: 'f22_ref_1' });
+  // (200 + 40 - 0) + 10 = 250, (150 + 30 - 50) + 15 = 145
+  assert.equal(clicked.x, 250);
+  assert.equal(clicked.y, 145);
+
+  // Unresolved iframe ref screenshot must throw instead of silently clipping at offset (0, 0)
+  resolveViaCdp = false;
+  await assert.rejects(
+    () => rt.dispatchCommand('computer', { tabId: 10, action: 'screenshot', ref: 'f22_ref_1' }),
+    /Could not resolve viewport offset/,
+  );
+  await rt.cdpInput.detachAll();
+});
+
+test('Review #17 & #22: find ranks high-score iframe matches above 20 weak top-frame matches and uses injectImmediately', async () => {
+  const mock = createBaseChromeMock();
+  const seenOpts = [];
+  const topWeak = Array.from({ length: 20 }, (_, i) => ({
+    ref: `ref_${i + 1}`,
+    role: 'generic',
+    name: `card info ${i}`,
+    score: 35,
+    rect: { x: 0, y: i * 10, width: 50, height: 10 },
+    center: [25, i * 10 + 5],
+  }));
+  mock.api.scripting = {
+    executeScript: async (opts) => {
+      seenOpts.push(opts);
+      if (opts.target.allFrames) {
+        return [
+          { frameId: 0, result: { url: 'https://shop.example/', value: { query: 'card', count: 20, matches: topWeak } } },
+          {
+            frameId: 9,
+            result: {
+              url: 'https://pay.example/form',
+              value: {
+                query: 'card',
+                count: 1,
+                matches: [{ ref: 'ref_1', role: 'textbox', name: 'Card', score: 130, rect: { x: 10, y: 10, width: 100, height: 30 }, center: [60, 25] }],
+              },
+            },
+          },
+        ];
+      }
+      return [{ frameId: 0, result: { x: 0, y: 0, resolved: false } }];
+    },
+  };
+  const rt = createExtensionRuntime({ chromeApi: mock.api });
+  await rt.init();
+  const res = await rt.dispatchCommand('find', { tabId: 10, query: 'card' });
+  assert.equal(res.matches.length, 20);
+  assert.equal(res.matches[0].ref, 'f9_ref_1');
+  assert.equal(res.matches[0].score, 130);
+  assert.equal(seenOpts[0].injectImmediately, true);
+});
+
+

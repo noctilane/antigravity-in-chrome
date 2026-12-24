@@ -767,6 +767,64 @@ export class CdpInputController {
   }
 
   /**
+   * Resolves cumulative viewport offset of the iframe whose documentElement carries
+   * `data-agy-frame-probe="<probeToken>"`, accurately handling duplicate-src and nested iframes.
+   */
+  async resolveFrameOffset(tabId, probeToken) {
+    if (!this.chrome.debugger || !probeToken) return { x: 0, y: 0, resolved: false };
+    const doc = await this.sendCdp(tabId, 'DOM.getDocument', { depth: -1, pierce: true });
+    if (!doc?.root) return { x: 0, y: 0, resolved: false };
+
+    const hasProbe = (node) => {
+      const attrs = node?.attributes;
+      if (!Array.isArray(attrs)) return false;
+      for (let i = 0; i < attrs.length - 1; i += 2) {
+        if (attrs[i] === 'data-agy-frame-probe' && attrs[i + 1] === probeToken) return true;
+      }
+      return false;
+    };
+
+    const findChain = (node, chain) => {
+      if (!node) return null;
+      if (hasProbe(node)) return chain;
+      if (node.contentDocument) {
+        const nextChain = node.backendNodeId ? [...chain, node.backendNodeId] : chain;
+        const hit = findChain(node.contentDocument, nextChain);
+        if (hit) return hit;
+      }
+      for (const sr of node.shadowRoots || []) {
+        const hit = findChain(sr, chain);
+        if (hit) return hit;
+      }
+      for (const child of node.children || []) {
+        const hit = findChain(child, chain);
+        if (hit) return hit;
+      }
+      return null;
+    };
+
+    const chain = findChain(doc.root, []);
+    if (!chain || chain.length === 0) return { x: 0, y: 0, resolved: false };
+
+    const metrics = await this.sendCdp(tabId, 'Page.getLayoutMetrics').catch(() => null);
+    const pageX = metrics?.cssVisualViewport?.pageX ?? 0;
+    const pageY = metrics?.cssVisualViewport?.pageY ?? 0;
+
+    let totalX = -pageX;
+    let totalY = -pageY;
+    for (const backendNodeId of chain) {
+      const box = await this.sendCdp(tabId, 'DOM.getBoxModel', { backendNodeId });
+      const content = box?.model?.content;
+      if (!Array.isArray(content) || content.length < 2) {
+        return { x: 0, y: 0, resolved: false };
+      }
+      totalX += content[0];
+      totalY += content[1];
+    }
+    return { x: Math.round(totalX), y: Math.round(totalY), resolved: true };
+  }
+
+  /**
    * Screenshots are returned in CSS pixels so coordinates read off the image can be passed
    * straight to click/scroll (CDP input is CSS px; captureVisibleTab is device px, 2x on Retina).
    * `getCssViewport` should resolve { width, height } of the page viewport in CSS px.

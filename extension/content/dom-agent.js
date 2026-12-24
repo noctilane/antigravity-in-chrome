@@ -729,7 +729,7 @@
       );
 
       deduped.sort((a, b) => b.score - a.score);
-      const matches = deduped.slice(0, limit).map(({ el, role, tag, name }) => {
+      const matches = deduped.slice(0, limit).map(({ el, role, tag, name, score }) => {
         const rect = getRect(el);
         const type = (el.getAttribute?.('type') || el.type || '').toLowerCase();
         const rawVal = VALUE_TAGS.has(tag) && 'value' in el && el.value !== undefined ? String(el.value) : undefined;
@@ -738,6 +738,7 @@
           role,
           tag,
           name,
+          score,
           rect,
           center: [Math.round(rect.x + rect.width / 2), Math.round(rect.y + rect.height / 2)],
         };
