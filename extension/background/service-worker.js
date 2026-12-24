@@ -163,9 +163,14 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
 
   const MAX_DOWNLOAD_HISTORY = 50;
   const trackedDownloads = new Map(); // downloadId -> summary record
+  const sessionDownloadIds = new Set(); // downloadIds created during active agent session
+  let lastAgentActionAt = 0;
 
-  function normalizeDownloadItem(item) {
+  function normalizeDownloadItem(item, { fromCreatedEvent = false } = {}) {
     if (!item || typeof item.id !== 'number') return null;
+    if (fromCreatedEvent && lastAgentActionAt > 0 && Date.now() - lastAgentActionAt <= 60_000) {
+      sessionDownloadIds.add(item.id);
+    }
     const prev = trackedDownloads.get(item.id) || {};
     const startTime = item.startTime || prev.startTime || new Date().toISOString();
     const startMs = Date.parse(startTime);
@@ -180,6 +185,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       error: item.error ?? prev.error ?? null,
       paused: item.paused ?? prev.paused ?? false,
       exists: item.exists ?? prev.exists ?? true,
+      fromSession: sessionDownloadIds.has(item.id),
       startTime,
       startTs: Number.isFinite(startMs) ? startMs : (prev.startTs ?? Date.now()),
       endTime: item.endTime ?? prev.endTime ?? null,
@@ -553,7 +559,12 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     return tree.replace(/\[(ref_\d+)\]/g, `[f${frameId}_$1]`);
   }
 
-  async function execInFrames(tabId, func, args = [], { frameIds, allFrames = false, timeoutMs = contentScriptTimeoutMs } = {}) {
+  async function execInFrames(
+    tabId,
+    func,
+    args = [],
+    { frameIds, allFrames = false, injectImmediately = false, timeoutMs = contentScriptTimeoutMs } = {},
+  ) {
     const known = cdpInput.getDialog(tabId);
     if (known) throw dialogBlockedError(known);
 
@@ -563,10 +574,14 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       timer = setTimeout(() => resolve(TIMED_OUT), timeoutMs);
     });
     try {
-      const results = await Promise.race([
-        chrome.scripting.executeScript({ target, world: 'ISOLATED', func, args }),
-        timedOut,
-      ]);
+      const scriptOpts = {
+        target,
+        world: 'ISOLATED',
+        func,
+        args,
+        ...(injectImmediately ? { injectImmediately: true } : {}),
+      };
+      const results = await Promise.race([chrome.scripting.executeScript(scriptOpts), timedOut]);
       if (results === TIMED_OUT) {
         const dialog = await cdpInput.probeDialog(tabId).catch(() => null);
         if (dialog) throw dialogBlockedError(dialog);
@@ -616,12 +631,15 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
   // One executeScript per DOM command: the presence check is folded into the call. Tabs
   // opened before the extension was installed/reloaded get the content scripts injected
   // on demand, then the call is retried once.
-  async function callAgent(tabId, fnName, params, { frameId = 0 } = {}) {
+  async function callAgent(tabId, fnName, params, { frameId = 0, timeoutMs } = {}) {
     const invoke = (name, p) => {
       const agent = globalThis.__agyDomAgent;
       return agent ? { value: agent[name](p) } : { missing: true };
     };
-    const targetOpts = frameId ? { frameIds: [frameId] } : {};
+    const targetOpts = {
+      ...(frameId ? { frameIds: [frameId] } : {}),
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    };
     let results = await execInFrames(tabId, invoke, [fnName, params], targetOpts);
     let first = results[0];
     if (!first) throw new Error(`Failed to execute content script in tab ${tabId}${frameId ? ` (frame ${frameId})` : ''}`);
@@ -636,6 +654,28 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     return res?.value;
   }
 
+  async function getFrameUrl(tabId, frameId) {
+    if (!frameId) return '';
+    try {
+      const results = await execInFrames(tabId, () => globalThis.location?.href || '', [], {
+        frameIds: [frameId],
+        timeoutMs: 1500,
+      });
+      return typeof results?.[0]?.result === 'string' ? results[0].result : '';
+    } catch {
+      return '';
+    }
+  }
+
+  async function assertFramePermission(tabId, frameId, method, params, knownUrl = '') {
+    if (!frameId) return '';
+    const frameUrl = knownUrl || (await getFrameUrl(tabId, frameId));
+    if (frameUrl) {
+      await permissions.check({ method, params, tabUrl: frameUrl });
+    }
+    return frameUrl;
+  }
+
   async function callAgentAllFrames(tabId, fnName, params) {
     const invoke = (name, p) => {
       const agent = globalThis.__agyDomAgent;
@@ -644,9 +684,13 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     };
     let results;
     try {
-      results = await execInFrames(tabId, invoke, [fnName, params], { allFrames: true });
+      results = await execInFrames(tabId, invoke, [fnName, params], {
+        allFrames: true,
+        injectImmediately: true,
+        timeoutMs: Math.min(contentScriptTimeoutMs, 4000),
+      });
     } catch {
-      // Fallback to top frame if allFrames is rejected
+      // Fallback to top frame if allFrames is rejected or stalled by a slow iframe
       const value = await callAgent(tabId, fnName, params, { frameId: 0 });
       return [{ frameId: 0, value, url: value?.url || '' }];
     }
@@ -654,15 +698,21 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     const out = [];
     for (const r of results) {
       const fid = r.frameId ?? 0;
+      const rawUrl = r.result?.url || r.result?.value?.url || '';
+      if (fid !== 0 && rawUrl && permissions.isUrlBlocked(rawUrl)) {
+        continue;
+      }
       if (r.result?.missing) {
         try {
           const val = await callAgent(tabId, fnName, params, { frameId: fid });
-          out.push({ frameId: fid, value: val, url: val?.url || r.result?.url || '' });
+          const finalUrl = val?.url || rawUrl;
+          if (fid !== 0 && finalUrl && permissions.isUrlBlocked(finalUrl)) continue;
+          out.push({ frameId: fid, value: val, url: finalUrl });
         } catch {
           // ignore unscriptable subframe (e.g. sandboxed blank iframe)
         }
       } else if (r.result?.value !== undefined) {
-        out.push({ frameId: fid, value: r.result.value, url: r.result.url || r.result.value?.url || '' });
+        out.push({ frameId: fid, value: r.result.value, url: rawUrl });
       }
     }
     return out;
@@ -997,9 +1047,15 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       let clipRegion = action === 'zoom' ? params.region : undefined;
       if (action === 'screenshot' && params.ref) {
         const { frameId, innerRef } = parseFrameRef(params.ref);
+        if (frameId !== 0) {
+          await assertFramePermission(tabId, frameId, 'computer', params);
+        }
         const located = await callAgent(tabId, 'locatePoint', { ref: innerRef }, { frameId });
         if (!located?.rect || located.found === false) {
           throw new Error(`Element "${params.ref}" not found for screenshot`);
+        }
+        if (frameId !== 0 && located.frameUrl) {
+          await assertFramePermission(tabId, frameId, 'computer', params, located.frameUrl);
         }
         let offX = 0;
         let offY = 0;
@@ -1055,8 +1111,14 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     let warnings = [];
     let frameOffset = { x: 0, y: 0, resolved: true };
     if (ref) {
+      if (frameId !== 0) {
+        await assertFramePermission(tabId, frameId, 'computer', params);
+      }
       located = await callAgent(tabId, 'locatePoint', { ref: innerRef, coordinate }, { frameId });
       if (located) {
+        if (frameId !== 0 && located.frameUrl) {
+          await assertFramePermission(tabId, frameId, 'computer', params, located.frameUrl);
+        }
         if (frameId !== 0) {
           frameOffset = await getFrameOffset(tabId, frameId, located.frameUrl || '');
         }
@@ -1281,6 +1343,25 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
 
       await permissions.check({ method, params, tabUrl });
 
+      const AGENT_INTERACTION_METHODS = new Set([
+        'computer',
+        'form_input',
+        'javascript_tool',
+        'navigate',
+        'handle_dialog',
+        'upload_image',
+        'shortcuts_execute',
+        'tabs_create',
+      ]);
+      if (AGENT_INTERACTION_METHODS.has(method)) {
+        const isPassiveComputer = method === 'computer' && (params.action === 'screenshot' || params.action === 'zoom' || params.action === 'wait');
+        if (!isPassiveComputer) {
+          const now = Date.now();
+          lastAgentActionAt = now;
+          if (typeof params.tabId === 'number') tabManager.markAgentAction(params.tabId, now);
+        }
+      }
+
       const skipAudit =
         method === 'debug' ||
         method === 'debug_timings' ||
@@ -1349,7 +1430,13 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         case 'read_page': {
           if (params.ref_id) {
             const { frameId, innerRef } = parseFrameRef(params.ref_id);
+            if (frameId !== 0) {
+              await assertFramePermission(params.tabId, frameId, 'read_page', params);
+            }
             const raw = await callAgent(params.tabId, 'readPage', { ...params, ref_id: innerRef }, { frameId });
+            if (frameId !== 0 && raw?.url && permissions.isUrlBlocked(raw.url)) {
+              throw new Error(`Blocked action "read_page" on iframe (${raw.url})`);
+            }
             result = frameId ? { ...raw, frameId, tree: namespaceFrameRefs(raw?.tree, frameId) } : raw;
             break;
           }
@@ -1422,6 +1509,9 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           break;
         case 'form_input': {
           const { frameId, innerRef } = parseFrameRef(params.ref);
+          if (frameId !== 0) {
+            await assertFramePermission(params.tabId, frameId, 'form_input', params);
+          }
           const raw = await callAgent(params.tabId, 'formInput', { ...params, ref: innerRef }, { frameId });
           result = frameId ? { ...raw, ref: params.ref, frameId } : raw;
           await maybeRecordGifFrame(params.tabId);
@@ -1625,8 +1715,8 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
             result = { count: items.length, downloads: items };
             break;
           }
-          if (action === 'get') {
-            if (typeof params.id !== 'number') throw new Error('downloads get requires numeric id');
+          if (action === 'get' || action === 'copy_to_workspace') {
+            if (typeof params.id !== 'number') throw new Error(`downloads ${action} requires numeric id`);
             const item = await refreshDownloadItem(params.id);
             if (!item) throw new Error(`Download ${params.id} not found`);
             result = { download: item };
@@ -1637,7 +1727,11 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
             const deadline = Date.now() + maxWait;
             const startedWait = Date.now();
             const targetId = typeof params.id === 'number' ? params.id : null;
-            const sinceTs = params.since_ts !== undefined ? Number(params.since_ts) : startedWait - 5000;
+            const defaultSince =
+              lastAgentActionAt > 0 && startedWait - lastAgentActionAt <= 120_000
+                ? Math.min(startedWait - 30_000, lastAgentActionAt - 1_000)
+                : startedWait - 30_000;
+            const sinceTs = params.since_ts !== undefined ? Number(params.since_ts) : defaultSince;
             let matched = null;
             while (Date.now() <= deadline) {
               if (stoppedByUser) throw new Error('Stopped by user during downloads wait');
@@ -1730,6 +1824,9 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           const { frameId: upFrameId, innerRef: upInnerRef } = params.ref
             ? parseFrameRef(params.ref)
             : { frameId: 0, innerRef: params.ref };
+          if (upFrameId !== 0) {
+            await assertFramePermission(params.tabId, upFrameId, 'upload_image', params);
+          }
           const upParams = params.ref ? { ...params, ref: upInnerRef } : params;
           if (Array.isArray(upParams.files) && upParams.files.every((f) => typeof f === 'string')) {
             const marker = `agy_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -2433,12 +2530,14 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       await storage?.set?.({ browserId });
     }
 
+    await tabManager.load();
+
     chrome.tabs?.onCreated?.addListener?.((tab) => {
       void tabManager.handleTabCreated(tab).catch(() => {});
     });
 
     chrome.downloads?.onCreated?.addListener?.((item) => {
-      normalizeDownloadItem(item);
+      normalizeDownloadItem(item, { fromCreatedEvent: true });
     });
 
     chrome.downloads?.onChanged?.addListener?.((delta) => {

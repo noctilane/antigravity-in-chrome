@@ -5,7 +5,6 @@ const READ_ONLY_METHODS = new Set([
   'get_page_text',
   'read_console_messages',
   'read_network_requests',
-  'read_network_detail',
   'shortcuts_list',
   'debug',
   'debug_timings',
@@ -13,7 +12,7 @@ const READ_ONLY_METHODS = new Set([
   'wait_for',
 ]);
 
-const CONFIG_METHODS = new Set(['set_config', 'audit_replay', 'demo_recorder', 'downloads', 'request_user_action', 'emulate', 'save_as_pdf']);
+const CONFIG_METHODS = new Set(['set_config', 'audit_replay', 'demo_recorder', 'request_user_action']);
 
 const READ_ONLY_COMPUTER = new Set(['screenshot', 'zoom', 'wait']);
 
@@ -51,6 +50,7 @@ export function isRestrictedTargetUrl(rawUrl) {
 
 export function isReadOnlyAction(method, params = {}) {
   if (READ_ONLY_METHODS.has(method)) return true;
+  if (method === 'read_network_detail') return params?.includeBody === false;
   if (method === 'computer') return READ_ONLY_COMPUTER.has(params?.action);
   if (method === 'gif_creator') return params?.action !== 'export';
   if (method === 'audit_replay') return params?.action !== 'export';
@@ -105,6 +105,13 @@ export class PermissionController {
       blockedDomains: [...this.blockedDomains],
     });
     this.onStateChange?.();
+  }
+
+  isUrlBlocked(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return false;
+    if (isRestrictedTargetUrl(rawUrl)) return true;
+    const domain = extractDomain(rawUrl);
+    return Boolean(domain && this.blockedDomains.has(domain));
   }
 
   async check({ method, params = {}, tabUrl = '' }) {

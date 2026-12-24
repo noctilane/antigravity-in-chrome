@@ -27,6 +27,20 @@ export function maskHeaders(headers) {
   return out;
 }
 
+const SENSITIVE_FIELD_PATTERN =
+  'pass(?:word|wd|phrase)?|secret|client_secret|access_token|refresh_token|id_token|auth_token|token|api[-_]?key|authorization|cookie|session(?:_?id)?|csrf(?:_?token)?|xsrf(?:_?token)?|cvv|cvc|pin';
+const JSON_SENSITIVE_RE = new RegExp(`("(${SENSITIVE_FIELD_PATTERN})"\\s*:\\s*)("(?:[^"\\\\]|\\\\.)*"|\\d+|true|false)`, 'gi');
+const FORM_SENSITIVE_RE = new RegExp(`((?:^|[&?])(?:${SENSITIVE_FIELD_PATTERN})=)([^&#\\s]*)`, 'gi');
+const AUTH_SCHEME_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*/gi;
+
+export function redactSensitiveBody(value) {
+  if (typeof value !== 'string' || !value) return value;
+  return value
+    .replace(JSON_SENSITIVE_RE, '$1"[REDACTED]"')
+    .replace(FORM_SENSITIVE_RE, '$1[REDACTED]')
+    .replace(AUTH_SCHEME_RE, '$1 [REDACTED]');
+}
+
 function clipText(value, maxChars) {
   if (typeof value !== 'string') return { text: undefined, truncated: false, originalChars: 0 };
   if (value.length <= maxChars) return { text: value, truncated: false, originalChars: value.length };
@@ -185,7 +199,10 @@ export class CdpMonitor {
         timestamp: Math.round((p.wallTime || Date.now() / 1000) * 1000),
         _start: p.timestamp,
       };
-      const post = clipText(p.request?.postData, MAX_POST_DATA_CHARS);
+      const post = clipText(
+        typeof p.request?.postData === 'string' ? redactSensitiveBody(p.request.postData) : undefined,
+        MAX_POST_DATA_CHARS,
+      );
       state.details.set(p.requestId, {
         requestId: p.requestId,
         type: entry.type,
@@ -297,7 +314,8 @@ export class CdpMonitor {
       try {
         const res = await this.cdpInput.sendCdp(tabId, 'Network.getResponseBody', { requestId });
         const rawBody = typeof res?.body === 'string' ? res.body : '';
-        const clipped = clipText(rawBody, cap);
+        const sanitized = res?.base64Encoded ? rawBody : redactSensitiveBody(rawBody);
+        const clipped = clipText(sanitized, cap);
         out.base64Encoded = Boolean(res?.base64Encoded);
         out.body = clipped.text ?? '';
         if (clipped.truncated) {

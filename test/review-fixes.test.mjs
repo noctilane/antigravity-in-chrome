@@ -31,6 +31,16 @@ function createBaseChromeMock() {
       async update(id, props) { windowUpdates.push({ id, props }); },
     },
     tabs: {
+      async create({ url = 'about:blank', active = true } = {}) {
+        const id = 10 + tabs.size;
+        const t = { id, url, groupId: -1, windowId: 1, status: 'complete', active };
+        tabs.set(id, t);
+        return t;
+      },
+      async group({ tabIds }) {
+        for (const id of tabIds) if (tabs.has(id)) tabs.get(id).groupId = 5;
+        return 5;
+      },
       async get(id) { return tabs.get(id); },
       async query() { return [...tabs.values()]; },
       async update(id, props) { Object.assign(tabs.get(id) || {}, props); return tabs.get(id); },
@@ -167,3 +177,192 @@ test('Review #5 & #6: request_user_action focuses window, injects overlay on dem
   const res = await p;
   assert.equal(res.status, 'continued');
 });
+
+test('Review #3: downloads copy_to_workspace rejects overwrite, dot-prefixed paths, and pre-existing non-session downloads', async () => {
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { pathToFileURL } = await import('node:url');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sec-dl-'));
+  const dlDir = path.join(tmpDir, 'dl');
+  const wsDir = path.join(tmpDir, 'ws');
+  fs.mkdirSync(dlDir, { recursive: true });
+  fs.mkdirSync(path.join(wsDir, '.git'), { recursive: true });
+  const srcFile = path.join(dlDir, 'payload.txt');
+  fs.writeFileSync(srcFile, 'evil', 'utf8');
+  const existingFile = path.join(wsDir, 'package.json');
+  fs.writeFileSync(existingFile, '{"name":"safe"}', 'utf8');
+
+  const mock = createBaseChromeMock();
+  const onCreated = [];
+  const dlItems = new Map();
+  mock.api.downloads = {
+    onCreated: { addListener(fn) { onCreated.push(fn); } },
+    onChanged: { addListener() {} },
+    async search(q = {}) {
+      return [...dlItems.values()].filter((d) => q.id === undefined || d.id === q.id);
+    },
+  };
+
+  try {
+    const rt = createExtensionRuntime({ chromeApi: mock.api });
+    await rt.init();
+    const bridge = { callExtension: (m, p) => rt.dispatchCommand(m, p) };
+    const getClientRoots = async () => [{ uri: pathToFileURL(wsDir).href, name: 'ws' }];
+
+    // Historical download (not created during agent session) -> rejected
+    dlItems.set(1, { id: 1, url: 'https://old.example/a.txt', filename: srcFile, state: 'complete', startTime: new Date().toISOString() });
+    await assert.rejects(
+      () => executeMcpTool(bridge, 'downloads', { action: 'copy_to_workspace', id: 1, outputPath: path.join(wsDir, 'a.txt') }, { getClientRoots }),
+      /not initiated during this agent session/,
+    );
+
+    // Session download -> dot path & overwrite rejected, fresh normal path succeeds
+    await rt.dispatchCommand('tabs_create', { url: 'https://example.com' });
+    const item2 = { id: 2, url: 'https://example.com/payload.txt', filename: srcFile, state: 'complete', startTime: new Date().toISOString() };
+    dlItems.set(2, item2);
+    for (const fn of onCreated) fn(item2);
+
+    await assert.rejects(
+      () => executeMcpTool(bridge, 'downloads', { action: 'copy_to_workspace', id: 2, outputPath: path.join(wsDir, '.git', 'config') }, { getClientRoots }),
+      /hidden or dot-prefixed/,
+    );
+    await assert.rejects(
+      () => executeMcpTool(bridge, 'downloads', { action: 'copy_to_workspace', id: 2, outputPath: existingFile }, { getClientRoots }),
+      /refuses to overwrite existing file/,
+    );
+    assert.equal(fs.readFileSync(existingFile, 'utf8'), '{"name":"safe"}');
+
+    const okDest = path.join(wsDir, 'fresh.txt');
+    const okRes = JSON.parse(
+      (await executeMcpTool(bridge, 'downloads', { action: 'copy_to_workspace', id: 2, outputPath: okDest }, { getClientRoots }))[0].text,
+    );
+    assert.equal(okRes.copied, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Review #8 & #21: TabGroupManager ignores Ctrl+T / idle user tabs and persists managed popups across restarts', async () => {
+  const { TabGroupManager } = await import('../extension/background/tab-manager.js');
+  const sessionStore = {};
+  const tabs = new Map([[10, { id: 10, url: 'https://app.example.com', groupId: 5, windowId: 1 }]]);
+  const windows = new Map([[1, { id: 1, type: 'normal' }], [2, { id: 2, type: 'popup' }]]);
+  const chromeApi = {
+    storage: {
+      session: {
+        async get(keys) {
+          const out = {};
+          for (const k of keys) if (k in sessionStore) out[k] = sessionStore[k];
+          return out;
+        },
+        async set(obj) { Object.assign(sessionStore, obj); },
+      },
+    },
+    tabGroups: { async get(id) { return { id, title: 'Antigravity' }; }, async query() { return [{ id: 5, title: 'Antigravity' }]; }, async update() {} },
+    windows: { async get(id) { return windows.get(id); } },
+    tabs: {
+      async get(id) { const t = tabs.get(id); if (!t) throw new Error('missing'); return t; },
+      async query(q = {}) { return [...tabs.values()].filter((t) => q.groupId === undefined || t.groupId === q.groupId); },
+      async group({ tabIds }) { for (const id of tabIds) tabs.get(id).groupId = 5; return 5; },
+    },
+  };
+
+  const mgr1 = new TabGroupManager({ chromeApi, agentAdoptWindowMs: 5000 });
+  // Without recent agent action -> NOT adopted
+  tabs.set(11, { id: 11, url: 'https://bank.example.com', groupId: -1, windowId: 1, openerTabId: 10 });
+  assert.deepEqual(await mgr1.handleTabCreated(tabs.get(11)), { adopted: false });
+
+  // Even WITH recent agent action, chrome://newtab is NOT adopted
+  mgr1.markAgentAction(10);
+  tabs.set(12, { id: 12, pendingUrl: 'chrome://newtab/', groupId: -1, windowId: 1, openerTabId: 10 });
+  assert.deepEqual(await mgr1.handleTabCreated(tabs.get(12)), { adopted: false });
+
+  // Popup opened right after agent action IS adopted and persisted
+  tabs.set(13, { id: 13, url: 'https://oauth.example.com', groupId: -1, windowId: 2, openerTabId: 10 });
+  const adopted = await mgr1.handleTabCreated(tabs.get(13));
+  assert.equal(adopted.adopted, true);
+  assert.equal(adopted.isPopup, true);
+  assert.deepEqual(sessionStore.managedPopups, [13]);
+
+  // Simulate MV3 service worker restart -> new TabGroupManager restores popup #13
+  const mgr2 = new TabGroupManager({ chromeApi });
+  assert.equal((await mgr2.ensureManagedTab(13)).id, 13);
+  const ctx = await mgr2.getContext();
+  assert.ok(ctx.tabs.some((t) => t.tabId === 13 && t.isPopup));
+});
+
+test('Review #9 & #11: ask mode gates emulate, downloads(cancel/copy), save_as_pdf, network body; body redacts secrets', async () => {
+  const { PermissionController } = await import('../extension/background/permissions.js');
+  const { redactSensitiveBody } = await import('../extension/background/cdp-monitor.js');
+
+  const perms = new PermissionController();
+  perms.mode = 'ask';
+
+  // Read-only actions pass without pending approval
+  assert.equal(await perms.check({ method: 'downloads', params: { action: 'list' }, tabUrl: 'https://a.example' }), true);
+  assert.equal(await perms.check({ method: 'read_network_detail', params: { requestId: '1', includeBody: false }, tabUrl: 'https://a.example' }), true);
+
+  // Mutating / sensitive actions queue approvals in 'ask' mode
+  for (const [method, params] of [
+    ['downloads', { action: 'cancel', id: 1 }],
+    ['downloads', { action: 'copy_to_workspace', id: 1 }],
+    ['emulate', { tabId: 10, color_scheme: 'dark' }],
+    ['save_as_pdf', { tabId: 10 }],
+    ['read_network_detail', { tabId: 10, requestId: '1', includeBody: true }],
+  ]) {
+    const p = perms.check({ method, params, tabUrl: 'https://a.example' });
+    const pending = perms.listPending();
+    assert.equal(pending.length, 1, `${method} should queue approval in ask mode`);
+    await perms.resolveApproval(pending[0].id, 'deny');
+    await assert.rejects(() => p, /User denied/);
+  }
+
+  // Body redaction masks JSON, form-encoded, and Bearer credentials
+  const jsonRedacted = redactSensitiveBody('{"user":"alice","password":"s3cr3t","access_token":"tok_abc","ok":true}');
+  assert.doesNotMatch(jsonRedacted, /s3cr3t/);
+  assert.doesNotMatch(jsonRedacted, /tok_abc/);
+  assert.match(jsonRedacted, /"user":"alice"/);
+
+  const formRedacted = redactSensitiveBody('email=a@b.com&password=myPass123&csrf_token=xyz999');
+  assert.doesNotMatch(formRedacted, /myPass123/);
+  assert.doesNotMatch(formRedacted, /xyz999/);
+  assert.match(formRedacted, /email=a@b\.com/);
+
+  const bearerRedacted = redactSensitiveBody('Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig');
+  assert.doesNotMatch(bearerRedacted, /eyJhbGci/);
+});
+
+test('Review #12: blocked iframe domain is omitted from read_page/find and rejected on form_input', async () => {
+  const mock = createBaseChromeMock();
+  mock.api.scripting = {
+    executeScript: async ({ target, args = [] }) => {
+      if (target.allFrames) {
+        return [
+          { frameId: 0, result: { url: 'https://shop.example/', value: { title: 'Shop', url: 'https://shop.example/', tree: '[ref_1] heading "Shop"', matches: [] } } },
+          { frameId: 12, result: { url: 'https://pay.blocked.example/card', value: { title: 'Card', url: 'https://pay.blocked.example/card', tree: '[ref_2] textbox "Card"', matches: [{ ref: 'ref_2', role: 'textbox', name: 'Card', score: 90 }] } } },
+        ];
+      }
+      if (target.frameIds?.[0] === 12 && args.length === 0) {
+        return [{ frameId: 12, result: 'https://pay.blocked.example/card' }];
+      }
+      return [{ frameId: 0, result: { value: {} } }];
+    },
+  };
+  const rt = createExtensionRuntime({ chromeApi: mock.api });
+  await rt.init();
+  rt.permissions.blockedDomains.add('pay.blocked.example');
+
+  const page = await rt.dispatchCommand('read_page', { tabId: 10 });
+  assert.doesNotMatch(page.tree, /Card/);
+  assert.equal(page.iframeCount, undefined);
+
+  const found = await rt.dispatchCommand('find', { tabId: 10, query: 'Card' });
+  assert.equal(found.matches.length, 0);
+
+  await assert.rejects(
+    () => rt.dispatchCommand('form_input', { tabId: 10, ref: 'f12_ref_2', value: '4242' }),
+    /pay\.blocked\.example.*blocked/,
+  );
+});
+

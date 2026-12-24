@@ -925,9 +925,12 @@ export async function executeMcpTool(
   if (name === 'downloads') {
     if (args.action === 'copy_to_workspace') {
       if (typeof args.id !== 'number') throw new Error('downloads copy_to_workspace requires numeric id');
-      const info = await bridgeClient.callExtension('downloads', { action: 'get', id: args.id });
+      const info = await bridgeClient.callExtension('downloads', { action: 'copy_to_workspace', id: args.id });
       const dl = info?.download;
       if (!dl) throw new Error(`Download ${args.id} not found`);
+      if (!dl.fromSession) {
+        throw new Error(`Download ${args.id} was not initiated during this agent session and cannot be copied`);
+      }
       if (dl.state !== 'complete') {
         throw new Error(`Download ${args.id} is not complete (state: ${dl.state})`);
       }
@@ -950,9 +953,11 @@ export async function executeMcpTool(
       const outPath = assertWritablePathInsideRoots(args.outputPath || defaultDest, roots, {
         extensions: null,
         label: 'downloads copy_to_workspace',
+        allowOverwrite: false,
+        disallowDotSegments: true,
       });
       const data = readFileNoFollow(srcPath, { maxBytes: MAX_UPLOAD_BYTES });
-      writeFileNoFollow(outPath, data);
+      writeFileNoFollow(outPath, data, { exclusive: true });
       return formatTextContent({
         copied: true,
         id: dl.id,

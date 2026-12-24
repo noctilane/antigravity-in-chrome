@@ -23,7 +23,6 @@ export const READ_ONLY_TOOLS = new Set([
   'get_page_text',
   'read_console_messages',
   'read_network_requests',
-  'read_network_detail',
   'shortcuts_list',
   'debug',
   'debug_timings',
@@ -37,6 +36,9 @@ const READ_ONLY_COMPUTER_ACTIONS = new Set(['screenshot', 'zoom', 'wait']);
 
 export function isReadOnlyToolCall(toolName, args = {}) {
   if (READ_ONLY_TOOLS.has(toolName)) return true;
+  if (toolName === 'read_network_detail') {
+    return args?.includeBody === false;
+  }
   if (toolName === 'computer') {
     return READ_ONLY_COMPUTER_ACTIONS.has(args?.action);
   }

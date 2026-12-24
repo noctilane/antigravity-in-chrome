@@ -97,7 +97,8 @@ test('P0-1: TabGroupManager auto-adopts child tabs and popups from managed tabs 
   assert.deepEqual(await mgr.handleTabCreated(personalChild), { adopted: false });
   assert.equal((await mock.api.tabs.get(personalChild.id)).groupId, -1);
 
-  // target="_blank" child tab from managed tab auto-joins Antigravity group
+  // target="_blank" child tab from managed tab auto-joins Antigravity group after agent action
+  mgr.markAgentAction(managed.tabId);
   const childTab = await mock.api.tabs.create({ url: 'https://item.example.com', openerTabId: managed.tabId });
   const childRes = await mgr.handleTabCreated(childTab);
   assert.equal(childRes.adopted, true);
@@ -362,6 +363,7 @@ test('P0-4: downloads tracks lifecycle, waits, cancels, and copies safely inside
   try {
     const runtime = createExtensionRuntime({ chromeApi: mock.api });
     await runtime.init();
+    await runtime.dispatchCommand('tabs_create', { url: 'https://example.com' });
 
     const item1 = {
       id: 7,
@@ -402,7 +404,9 @@ test('P0-4: downloads tracks lifecycle, waits, cancels, and copies safely inside
     );
 
     // Reject symlink download source
-    dlItems.set(8, { id: 8, url: 'https://example.com/link.csv', filename: symlinkFile, state: 'complete', startTime: new Date().toISOString() });
+    const item8 = { id: 8, url: 'https://example.com/link.csv', filename: symlinkFile, state: 'complete', startTime: new Date().toISOString() };
+    dlItems.set(8, item8);
+    for (const fn of onCreated) fn(item8);
     await assert.rejects(
       () => executeMcpTool(bridge, 'downloads', { action: 'copy_to_workspace', id: 8 }, { getClientRoots }),
       /symlink/,
