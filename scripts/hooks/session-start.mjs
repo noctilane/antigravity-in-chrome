@@ -112,7 +112,7 @@ export async function runSessionStartHook({
   };
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+export async function main() {
   await readStdin();
   try {
     const out = await runSessionStartHook();
@@ -120,4 +120,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   } catch {
     process.stdout.write('{}\n');
   }
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  await main();
 }

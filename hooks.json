@@ -4,7 +4,7 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "node \"${PLUGIN_ROOT}/scripts/hooks/session-start.mjs\"",
+        "command": "node --input-type=commonjs -e \"const p=require('node:path'),r=process.env.PLUGIN_ROOT;r&&p.isAbsolute(r)?import(require('node:url').pathToFileURL(p.join(r,'scripts','hooks','session-start.mjs')).href).then(m=>m.main()).catch(()=>console.log('{}')):console.log('{}')\"",
         "timeout": 3
       }
     ]
@@ -14,7 +14,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "node \"${PLUGIN_ROOT}/scripts/hooks/stop-guard.mjs\"",
+        "command": "node --input-type=commonjs -e \"const p=require('node:path'),r=process.env.PLUGIN_ROOT;r&&p.isAbsolute(r)?import(require('node:url').pathToFileURL(p.join(r,'scripts','hooks','stop-guard.mjs')).href).then(m=>m.main()).catch(()=>console.log('{}')):console.log('{}')\"",
         "timeout": 3
       }
     ]
@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/scripts/hooks/prod-domain-guard.mjs\"",
+            "command": "node --input-type=commonjs -e \"const p=require('node:path'),r=process.env.PLUGIN_ROOT;r&&p.isAbsolute(r)?import(require('node:url').pathToFileURL(p.join(r,'scripts','hooks','prod-domain-guard.mjs')).href).then(m=>m.main()).catch(()=>console.log('{}')):console.log('{}')\"",
             "timeout": 3
           }
         ]

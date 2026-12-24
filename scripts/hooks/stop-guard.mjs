@@ -88,7 +88,7 @@ export function runStopGuardHook(
   };
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+export async function main() {
   const raw = await readStdin();
   try {
     const input = raw.trim() ? JSON.parse(raw) : {};
@@ -97,4 +97,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   } catch {
     process.stdout.write('{}\n');
   }
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  await main();
 }
