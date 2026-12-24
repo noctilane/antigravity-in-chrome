@@ -30,11 +30,13 @@ export class ImageCache {
     maxBytes = DEFAULT_MAX_BYTES,
     ttlMs = DEFAULT_TTL_MS,
     now = () => Date.now(),
+    baseTempDir,
   } = {}) {
     this.maxEntries = maxEntries;
     this.maxBytes = maxBytes;
     this.ttlMs = ttlMs;
     this._now = now;
+    this._baseTempDir = baseTempDir;
     this._entries = new Map();
     this._totalBytes = 0;
     this._tempDir = null;
@@ -96,7 +98,10 @@ export class ImageCache {
     if (this._tempDir && fs.existsSync(this._tempDir)) {
       return this._tempDir;
     }
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-img-cache-'));
+    const pluginDataDir = process.env.PLUGIN_DATA?.trim();
+    const base = this._baseTempDir || (pluginDataDir ? path.join(pluginDataDir, 'image-cache') : os.tmpdir());
+    fs.mkdirSync(base, { recursive: true, mode: 0o700 });
+    const dir = fs.mkdtempSync(path.join(base, 'agy-img-cache-'));
     try {
       fs.chmodSync(dir, 0o700);
     } catch {

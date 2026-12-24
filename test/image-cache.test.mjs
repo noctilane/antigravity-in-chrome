@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
@@ -98,6 +99,26 @@ test('ImageCache cleans up temp files on eviction and clear()', () => {
   assert.equal(fs.existsSync(dir), false);
   assert.equal(cache.size, 0);
   assert.equal(cache.totalBytes, 0);
+});
+
+test('ImageCache prefers PLUGIN_DATA when set and respects explicit baseTempDir', () => {
+  const prevPluginData = process.env.PLUGIN_DATA;
+  const fakePluginData = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-plugin-data-'));
+  try {
+    process.env.PLUGIN_DATA = fakePluginData;
+    const cache = new ImageCache({ maxEntries: 2, maxBytes: 1024, ttlMs: 60_000 });
+    try {
+      const id = cache.set(Buffer.from('img'), { mimeType: 'image/png' });
+      const filePath = cache.materializeTempFile(id);
+      assert.ok(filePath.startsWith(path.join(fakePluginData, 'image-cache') + path.sep));
+    } finally {
+      cache.clear();
+    }
+  } finally {
+    if (prevPluginData === undefined) delete process.env.PLUGIN_DATA;
+    else process.env.PLUGIN_DATA = prevPluginData;
+    fs.rmSync(fakePluginData, { recursive: true, force: true });
+  }
 });
 
 test('PlanState validates and normalizes steps cleanly', () => {

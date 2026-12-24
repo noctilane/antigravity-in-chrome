@@ -1,10 +1,20 @@
 {
   "mcpServers": {
     "antigravity_in_chrome": {
-      "command": "agy-node",
+      "command": "node",
       "args": [
-        "src/mcp/cli.mjs"
-      ]
+        "${PLUGIN_ROOT}/src/mcp/cli.mjs"
+      ],
+      "timeout": 360,
+      "tools": {
+        "tabs_context": { "eager": true },
+        "tabs_create": { "eager": true },
+        "navigate": { "eager": true },
+        "read_page": { "eager": true },
+        "find": { "eager": true },
+        "form_input": { "eager": true },
+        "computer": { "eager": true }
+      }
     }
   }
 }
