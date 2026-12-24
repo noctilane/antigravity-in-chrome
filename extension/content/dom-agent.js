@@ -729,7 +729,7 @@
       );
 
       deduped.sort((a, b) => b.score - a.score);
-      const matches = deduped.slice(0, limit).map(({ el, role, tag, name }) => {
+      const matches = deduped.slice(0, limit).map(({ el, role, tag, name, score }) => {
         const rect = getRect(el);
         const type = (el.getAttribute?.('type') || el.type || '').toLowerCase();
         const rawVal = VALUE_TAGS.has(tag) && 'value' in el && el.value !== undefined ? String(el.value) : undefined;
@@ -738,6 +738,7 @@
           role,
           tag,
           name,
+          score,
           rect,
           center: [Math.round(rect.x + rect.width / 2), Math.round(rect.y + rect.height / 2)],
         };
@@ -867,8 +868,25 @@
       }
 
       if (tag === 'select') {
-        const strVal = String(value);
         const options = Array.from(el.options || el.querySelectorAll?.('option') || []);
+        const isMultiple = Boolean(el.multiple || el.getAttribute?.('multiple') !== null || Array.isArray(value));
+        if (isMultiple && Array.isArray(value)) {
+          const wanted = value.map((v) => String(v));
+          const matched = [];
+          for (const strVal of wanted) {
+            const opt =
+              options.find((o) => o.value === strVal) ||
+              options.find((o) => normalizeText(o.textContent).toLowerCase() === strVal.toLowerCase());
+            if (!opt) throw new Error(`Option "${strVal}" not found in <select multiple> ${ref}`);
+            matched.push(opt);
+          }
+          for (const opt of options) opt.selected = matched.includes(opt);
+          const selectedValues = matched.map((o) => o.value);
+          dispatchBubblingEvent(el, 'input');
+          dispatchBubblingEvent(el, 'change');
+          return { ref, tag, multiple: true, values: selectedValues };
+        }
+        const strVal = String(value);
         const match =
           options.find((o) => o.value === strVal) ||
           options.find((o) => normalizeText(o.textContent).toLowerCase() === strVal.toLowerCase());
@@ -902,10 +920,13 @@
         return { ref, tag, contentEditable: true, value: el.textContent };
       }
 
+      const typedInputs = new Set(['date', 'time', 'datetime-local', 'month', 'week', 'range', 'color']);
       setNativeValue(el, String(value));
       dispatchBubblingEvent(el, 'input');
       dispatchBubblingEvent(el, 'change');
-      return { ref, tag, value: el.value };
+      return typedInputs.has(inputType)
+        ? { ref, tag, type: inputType, value: el.value }
+        : { ref, tag, value: el.value };
     }
 
     function locateTarget({ ref, coordinate }) {
@@ -1006,6 +1027,10 @@
     function locatePoint(params) {
       const { el, x, y, rect } = locateTarget(params);
       const result = { found: Boolean(el), x, y, rect };
+      const win = doc.defaultView || globalScope;
+      if (win && win.top && win.self && win.top !== win.self && doc.location?.href) {
+        result.frameUrl = doc.location.href;
+      }
       if (params?.ref && el) {
         const { warnings } = hitTestPoint({ x, y, ref: params.ref });
         if (warnings.length > 0) result.warnings = warnings;
@@ -1195,6 +1220,179 @@
       };
     }
 
+    const SOM_OVERLAY_ID = '__antigravity-som-overlay';
+
+    function clearRefAnnotations() {
+      const existing = doc.getElementById?.(SOM_OVERLAY_ID);
+      if (existing) {
+        existing.remove?.();
+        return { cleared: true };
+      }
+      return { cleared: false };
+    }
+
+    function showRefAnnotations({ maxMarks = 80 } = {}) {
+      clearRefAnnotations();
+      const win = doc.defaultView || globalScope;
+      const vw = win.innerWidth || doc.documentElement?.clientWidth || 1280;
+      const vh = win.innerHeight || doc.documentElement?.clientHeight || 800;
+      const cap = Math.min(200, Math.max(1, Number(maxMarks) || 80));
+      const marks = [];
+
+      const container = doc.createElement?.('div');
+      if (container) {
+        container.id = SOM_OVERLAY_ID;
+        container.setAttribute?.('data-agy-som', 'true');
+        if (container.style) {
+          container.style.cssText =
+            'position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:2147483645;overflow:hidden;font-family:ui-monospace,SFMono-Regular,monospace;';
+        }
+      }
+
+      const elements = collectElementsDeep(doc);
+      for (const el of elements) {
+        if (marks.length >= cap) break;
+        if (!el || el.id === SOM_OVERLAY_ID || el.id === '__antigravity-chrome-overlay') continue;
+        if (typeof el.closest === 'function' && (el.closest(`#${SOM_OVERLAY_ID}`) || el.closest('#__antigravity-chrome-overlay'))) {
+          continue;
+        }
+        const role = inferRole(el);
+        if (!isInteractive(el, role)) continue;
+        if (!isRendered(el)) continue;
+        const r = el.getBoundingClientRect?.();
+        if (!r || r.width < 4 || r.height < 4) continue;
+        if (r.right <= 0 || r.bottom <= 0 || r.left >= vw || r.top >= vh) continue;
+
+        const ref = assignRef(el);
+        const mark = marks.length + 1;
+        const name = normalizeText(getAccessibleName(el), 60);
+        const rect = {
+          x: Math.round(r.left),
+          y: Math.round(r.top),
+          width: Math.round(r.width),
+          height: Math.round(r.height),
+        };
+        marks.push({ mark, ref, role, name, rect });
+
+        if (container && doc.createElement) {
+          const box = doc.createElement('div');
+          if (box.style) {
+            box.style.cssText =
+              `position:fixed;left:${Math.max(0, r.left)}px;top:${Math.max(0, r.top)}px;` +
+              `width:${Math.max(4, Math.min(vw - Math.max(0, r.left), r.width))}px;` +
+              `height:${Math.max(4, Math.min(vh - Math.max(0, r.top), r.height))}px;` +
+              'border:1.5px solid #2563eb;border-radius:3px;box-sizing:border-box;background:rgba(37,99,235,0.06);';
+          }
+          const badge = doc.createElement('span');
+          badge.textContent = String(mark);
+          if (badge.style) {
+            const top = Math.max(0, Math.min(vh - 18, r.top - 10));
+            const left = Math.max(0, Math.min(vw - 26, r.left - 2));
+            badge.style.cssText =
+              `position:fixed;left:${left}px;top:${top}px;` +
+              'background:#1d4ed8;color:#fff;font-size:11px;font-weight:700;line-height:1;' +
+              'padding:2px 4px;border-radius:3px;box-shadow:0 1px 2px rgba(0,0,0,0.45);';
+          }
+          container.appendChild?.(box);
+          container.appendChild?.(badge);
+        }
+      }
+
+      if (container && doc.documentElement?.appendChild) {
+        doc.documentElement.appendChild(container);
+      }
+      return { count: marks.length, marks };
+    }
+
+    /**
+     * Scroll positions of the scrollable ancestors of the element under (x, y), innermost first.
+     * A wheel event scrolls the innermost scrollable box, which on app-shell pages is rarely the
+     * window, so window.scrollY alone cannot tell whether a scroll happened.
+     */
+    function getScrollersAt(x, y) {
+      const out = { containers: [], overFrame: false };
+      if (typeof x !== 'number' || typeof y !== 'number') return out;
+      const win = doc.defaultView || globalScope;
+      let el = deepElementFromPoint(x, y);
+      const hitTag = String(el?.tagName || '').toLowerCase();
+      if (hitTag === 'iframe' || hitTag === 'frame') out.overFrame = true;
+      let depth = 0;
+      while (el && el.nodeType === 1 && depth < 60 && out.containers.length < 6) {
+        depth++;
+        if (el !== doc.body && el !== doc.documentElement) {
+          const scrollHeight = Number(el.scrollHeight || 0);
+          const clientHeight = Number(el.clientHeight || 0);
+          const scrollWidth = Number(el.scrollWidth || 0);
+          const clientWidth = Number(el.clientWidth || 0);
+          if (scrollHeight > clientHeight + 1 || scrollWidth > clientWidth + 1) {
+            let style = null;
+            try {
+              style = win.getComputedStyle?.(el) || null;
+            } catch {
+              style = null;
+            }
+            const scrollableY = scrollHeight > clientHeight + 1 && /auto|scroll|overlay/.test(String(style?.overflowY || ''));
+            const scrollableX = scrollWidth > clientWidth + 1 && /auto|scroll|overlay/.test(String(style?.overflowX || ''));
+            if (scrollableY || scrollableX) {
+              out.containers.push({
+                element: describeElement(el),
+                scrollTop: Math.round(Number(el.scrollTop || 0)),
+                scrollLeft: Math.round(Number(el.scrollLeft || 0)),
+                maxScrollTop: Math.max(0, Math.round(scrollHeight - clientHeight)),
+                maxScrollLeft: Math.max(0, Math.round(scrollWidth - clientWidth)),
+                scrollableX,
+                scrollableY,
+              });
+            }
+          }
+        }
+        el = getParentElementOrHost(el);
+      }
+      return out;
+    }
+
+    function getActionSnapshot(params) {
+      const win = doc.defaultView || globalScope;
+      const de = doc.documentElement || {};
+      const body = doc.body || {};
+      const vw = Number(win.innerWidth || de.clientWidth || 0);
+      const vh = Number(win.innerHeight || de.clientHeight || 0);
+      const scrollX = Math.round(Number(win.scrollX ?? win.pageXOffset ?? de.scrollLeft ?? 0));
+      const scrollY = Math.round(Number(win.scrollY ?? win.pageYOffset ?? de.scrollTop ?? 0));
+      const scrollWidth = Math.round(Math.max(Number(de.scrollWidth || 0), Number(body.scrollWidth || 0), vw));
+      const scrollHeight = Math.round(Math.max(Number(de.scrollHeight || 0), Number(body.scrollHeight || 0), vh));
+      const maxScrollX = Math.max(0, scrollWidth - vw);
+      const maxScrollY = Math.max(0, scrollHeight - vh);
+
+      let dialogs = 0;
+      let alerts = 0;
+      if (typeof doc.querySelectorAll === 'function') {
+        for (const el of queryAllDeep(doc, '[role="dialog"],[role="alertdialog"],[role="menu"],dialog[open]')) {
+          if (isRendered(el)) dialogs++;
+        }
+        for (const el of queryAllDeep(doc, '[role="alert"]')) {
+          if (isRendered(el)) alerts++;
+        }
+      }
+
+      return {
+        url: win.location?.href || '',
+        scrollX,
+        scrollY,
+        scrollWidth,
+        scrollHeight,
+        viewportWidth: vw,
+        viewportHeight: vh,
+        atTop: scrollY <= 1,
+        atBottom: scrollY >= maxScrollY - 1,
+        atLeft: scrollX <= 1,
+        atRight: scrollX >= maxScrollX - 1,
+        dialogs,
+        alerts,
+        ...(Array.isArray(params?.at) && params.at.length === 2 ? { at: getScrollersAt(Number(params.at[0]), Number(params.at[1])) } : {}),
+      };
+    }
+
     return {
       readPage: withCallCache(readPage),
       findElements: withCallCache(findElements),
@@ -1208,6 +1406,9 @@
       syntheticDomAction,
       uploadFile,
       resolveRef,
+      showRefAnnotations,
+      clearRefAnnotations,
+      getActionSnapshot,
     };
   }
 

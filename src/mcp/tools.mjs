@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 
 import { isRestrictedUrl } from '../shared/constants.mjs';
@@ -8,6 +9,7 @@ import { runExecuteCode } from './code-mode.mjs';
 import {
   assertFileInsideRoots,
   assertWritablePathInsideRoots,
+  MAX_UPLOAD_BYTES,
   readFileNoFollow,
   resolveUploadRoots,
   writeFileNoFollow,
@@ -131,7 +133,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'find',
     description:
-      'Find elements on the page matching natural-language text, aria-label, placeholder, role, or CSS selector. Returns up to 20 ranked matches with ref IDs and coordinates.',
+      'Find elements on the page (including open Shadow DOM and iframes) matching natural-language text, aria-label, placeholder, role, or CSS selector. Returns up to 20 ranked matches with ref IDs and viewport coordinates. Iframe matches whose frame offset could not be resolved omit center and set rectFrameLocal: true — act on their ref instead of coordinates.',
     inputSchema: {
       type: 'object',
       required: ['tabId', 'query'],
@@ -167,8 +169,13 @@ export const TOOL_DEFINITIONS = [
         tabId: { type: 'number', description: 'Target Chrome tabId.' },
         ref: { type: 'string', description: 'Element reference ID from read_page or find (e.g., "ref_5").' },
         value: {
-          oneOf: [{ type: 'string' }, { type: 'boolean' }, { type: 'number' }],
-          description: 'Text/number value to enter, option value/label for <select>, or boolean for checkboxes/radios.',
+          oneOf: [
+            { type: 'string' },
+            { type: 'boolean' },
+            { type: 'number' },
+            { type: 'array', items: { type: 'string' } },
+          ],
+          description: 'Text/number/date/time/range/color value, option value/label for <select>, string array for <select multiple>, or boolean for checkboxes/radios.',
         },
       },
     },
@@ -176,7 +183,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'computer',
     description:
-      'Perform mouse clicks, drags, hovers, keyboard typing/shortcuts, scrolling, waiting, screenshots, or region zoom on a Chrome tab.',
+      'Perform mouse clicks, drags, hovers, keyboard typing/shortcuts, scrolling, waiting, screenshots, or region zoom on a Chrome tab. action="scroll" returns scrollTarget ("window" | "element" | "iframe"), container, scrollDelta, and atTop/atBottom for the box that actually moved; when scrollTarget is "iframe" (scrollVerified: false), re-scroll using a ref inside that iframe (fN_ref_M).',
     inputSchema: {
       type: 'object',
       required: ['tabId', 'action'],
@@ -268,6 +275,14 @@ export const TOOL_DEFINITIONS = [
           minItems: 4,
           maxItems: 4,
           description: '[x0, y0, x1, y1] viewport rectangle in CSS pixels for action="zoom".',
+        },
+        annotate_refs: {
+          type: 'boolean',
+          description: 'If true on action="screenshot", draws temporary numbered [N] badges over visible interactive elements, removes them after capture, and returns a refLegend map.',
+        },
+        full_page: {
+          type: 'boolean',
+          description: 'If true on action="screenshot", captures the full scrollable page beyond the viewport (capped at 4096x16000 px).',
         },
       },
     },
@@ -676,6 +691,136 @@ export const TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    name: 'wait_for',
+    description:
+      'Wait for one or more dynamic page conditions (text appearance, text disappearance, CSS selector matching including open Shadow DOM, URL substring, or network idle) and return immediately once satisfied.',
+    inputSchema: {
+      type: 'object',
+      required: ['tabId'],
+      properties: {
+        tabId: { type: 'number', description: 'Target Chrome tabId.' },
+        text: { type: 'string', description: 'Substring that must appear in visible page text.' },
+        text_gone: { type: 'string', description: 'Substring that must disappear from visible page text.' },
+        selector: { type: 'string', description: 'CSS selector that must exist (pierces open Shadow DOM).' },
+        url_includes: { type: 'string', description: 'Substring that must be present in the tab URL.' },
+        network_idle: { type: 'boolean', description: 'Wait until no CDP network requests are in flight.' },
+        idle_ms: { type: 'number', description: 'Quiet window required for network_idle in ms (default 500).' },
+        timeout_ms: { type: 'number', description: 'Maximum time to wait in ms (default 10000, max 60000).' },
+        poll_ms: { type: 'number', description: 'Polling interval in ms (default 120).' },
+      },
+    },
+  },
+  {
+    name: 'downloads',
+    description:
+      'Track file downloads the agent started on managed tabs (downloads started by the user or on unrelated sites are never listed), wait for completion, cancel them, or copy a completed one into the project workspace. action="wait" without id returns the download that started after the last agent action. copy_to_workspace only writes inside <root>/downloads/, keeps the downloaded file\'s extension, never overwrites, and refuses code, script and executable file types.',
+    inputSchema: {
+      type: 'object',
+      required: ['action'],
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['list', 'get', 'wait', 'cancel', 'copy_to_workspace'],
+          description: 'Download operation to perform.',
+        },
+        id: { type: 'number', description: 'Chrome download ID (required for get, cancel, copy_to_workspace; optional for wait).' },
+        state: {
+          type: 'string',
+          enum: ['in_progress', 'interrupted', 'complete'],
+          description: 'Optional state filter when action="list".',
+        },
+        since_ts: { type: 'number', description: 'Optional epoch ms lower bound for list/wait.' },
+        limit: { type: 'number', description: 'Max downloads to return for list (default 20, max 50).' },
+        timeout_ms: { type: 'number', description: 'Wait timeout in ms for action="wait" (default 30000, max 120000).' },
+        outputPath: {
+          type: 'string',
+          description:
+            'Destination path when action="copy_to_workspace". Must be inside <root>/downloads/ and end with the downloaded file\'s own extension (defaults to <root>/downloads/<basename>).',
+        },
+      },
+    },
+  },
+  {
+    name: 'read_network_detail',
+    description:
+      'Inspect request/response headers, clipped POST body, and response body for a requestId returned by read_network_requests. Credential headers, body fields, URL parameters, and JWTs are replaced with [REDACTED] (best effort). Set includeBody: false for headers/metadata only.',
+    inputSchema: {
+      type: 'object',
+      required: ['tabId', 'requestId'],
+      properties: {
+        tabId: { type: 'number', description: 'Target Chrome tabId.' },
+        requestId: { type: 'string', description: 'CDP requestId from read_network_requests output.' },
+        includeBody: { type: 'boolean', description: 'Fetch response body via CDP (default true).' },
+        maxBodyChars: { type: 'number', description: 'Max characters of response body to return (default 16000, max 64000).' },
+      },
+    },
+  },
+  {
+    name: 'request_user_action',
+    description:
+      'Pause automation and ask the human user to complete a manual step (e.g., login, 2FA, payment, or confirmation) in the target tab. Shows a Continue/Cancel card in the extension overlay and waits until the user responds or times out. Returns status "undeliverable" at once when the card cannot be shown on the page (blank, PDF, browser or error page).',
+    inputSchema: {
+      type: 'object',
+      required: ['tabId', 'message'],
+      properties: {
+        tabId: { type: 'number', description: 'Target Chrome tabId.' },
+        message: { type: 'string', description: 'Short instruction explaining what the user should do.' },
+        timeout_ms: { type: 'number', description: 'Max wait time in ms (default 120000, max 300000).' },
+        focus_window: { type: 'boolean', description: 'Bring the tab and window to focus (default true).' },
+      },
+    },
+  },
+  {
+    name: 'emulate',
+    description:
+      'Emulate viewport dimensions, mobile flag, color scheme, reduced motion, timezone, locale, or user-agent on a tab via CDP without resizing the user browser window.',
+    inputSchema: {
+      type: 'object',
+      required: ['tabId'],
+      properties: {
+        tabId: { type: 'number', description: 'Target Chrome tabId.' },
+        viewport: {
+          type: 'object',
+          properties: {
+            width: { type: 'number', description: 'Viewport width in CSS px (100-4096).' },
+            height: { type: 'number', description: 'Viewport height in CSS px (100-4096).' },
+            deviceScaleFactor: { type: 'number', description: 'Device pixel ratio (0.5-4, default 1).' },
+            mobile: { type: 'boolean', description: 'Emulate mobile viewport/touch semantics.' },
+          },
+        },
+        color_scheme: { type: 'string', enum: ['light', 'dark', 'no-preference'], description: 'Emulate prefers-color-scheme.' },
+        reduced_motion: { type: 'string', enum: ['reduce', 'no-preference'], description: 'Emulate prefers-reduced-motion.' },
+        timezone: { type: 'string', description: 'IANA timezone ID (e.g., "Asia/Seoul", "UTC").' },
+        locale: { type: 'string', description: 'BCP-47 locale tag (e.g., "ko-KR", "en-US").' },
+        user_agent: { type: 'string', description: 'Custom User-Agent header string.' },
+        reset: { type: 'boolean', description: 'Clear all active emulation overrides on this tab.' },
+      },
+    },
+  },
+  {
+    name: 'save_as_pdf',
+    description:
+      'Export the current page as a PDF via CDP Page.printToPDF and save it strictly inside the project workspace.',
+    inputSchema: {
+      type: 'object',
+      required: ['tabId'],
+      properties: {
+        tabId: { type: 'number', description: 'Target Chrome tabId.' },
+        outputPath: {
+          type: 'string',
+          description: 'Destination .pdf path inside the project workspace (defaults to <root>/page-<timestamp>.pdf).',
+        },
+        landscape: { type: 'boolean', description: 'Paper orientation (default false).' },
+        printBackground: { type: 'boolean', description: 'Print background graphics (default true).' },
+        scale: { type: 'number', description: 'Scale of the webpage rendering (0.1-2, default 1).' },
+        paperWidth: { type: 'number', description: 'Paper width in inches.' },
+        paperHeight: { type: 'number', description: 'Paper height in inches.' },
+        pageRanges: { type: 'string', description: 'Paper ranges to print, e.g., "1-3,5".' },
+        preferCSSPageSize: { type: 'boolean', description: 'Use @page CSS size when defined (default false).' },
+      },
+    },
+  },
 ];
 
 // Compact JSON: pretty-printing costs the model 30-50% more tokens for the same data.
@@ -700,7 +845,8 @@ function formatConsoleLine(m) {
 function formatNetworkLine(r) {
   const status = r.error ? `ERR(${oneLine(r.error)})` : r.status === null || r.status === undefined ? 'pending' : String(r.status);
   const duration = typeof r.durationMs === 'number' ? `${r.durationMs}ms` : '';
-  return [clockTime(r.timestamp), status, r.method || 'GET', oneLine(r.url), duration, r.type].filter(Boolean).join(' ');
+  const idTag = r.requestId ? `[id=${r.requestId}]` : '';
+  return [clockTime(r.timestamp), idTag, status, r.method || 'GET', oneLine(r.url), duration, r.type].filter(Boolean).join(' ');
 }
 
 // One line per entry: a JSON object per entry repeats every key and costs ~2x the tokens.
@@ -745,6 +891,18 @@ async function uploadBufferChunked(bridgeClient, buffer) {
   return uploadId;
 }
 
+// downloads(copy_to_workspace) writes bytes that came from the web. They are confined to one
+// folder and may never be a type that tooling executes or imports on its own.
+const DOWNLOAD_COPY_SUBDIR = 'downloads';
+const DOWNLOAD_COPY_DENIED_EXTENSIONS = new Set([
+  '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.mts', '.cts',
+  '.py', '.pyc', '.pyw', '.pth', '.rb', '.php', '.pl', '.pm', '.lua', '.groovy', '.gradle',
+  '.sh', '.bash', '.zsh', '.fish', '.command', '.ps1', '.psm1', '.bat', '.cmd', '.vbs', '.wsf',
+  '.go', '.rs', '.c', '.cc', '.cpp', '.h', '.hpp', '.java', '.kt', '.kts', '.swift', '.scala',
+  '.exe', '.com', '.scr', '.msi', '.dll', '.so', '.dylib', '.wasm', '.jar', '.class', '.war',
+  '.app', '.apk', '.dmg', '.pkg', '.deb', '.rpm', '.appimage', '.lnk', '.desktop',
+]);
+
 export async function executeMcpTool(
   bridgeClient,
   name,
@@ -775,6 +933,87 @@ export async function executeMcpTool(
         }),
     });
     return formatTextContent(execResult);
+  }
+
+  if (name === 'downloads') {
+    if (args.action === 'copy_to_workspace') {
+      if (typeof args.id !== 'number') throw new Error('downloads copy_to_workspace requires numeric id');
+      const info = await bridgeClient.callExtension('downloads', { action: 'copy_to_workspace', id: args.id });
+      const dl = info?.download;
+      if (!dl) throw new Error(`Download ${args.id} not found`);
+      if (!dl.fromSession) {
+        throw new Error(`Download ${args.id} was not initiated during this agent session and cannot be copied`);
+      }
+      if (dl.state !== 'complete') {
+        throw new Error(`Download ${args.id} is not complete (state: ${dl.state})`);
+      }
+      if (!dl.filename) throw new Error(`Download ${args.id} has no filename on disk`);
+      const srcPath = path.resolve(dl.filename);
+      let st;
+      try {
+        st = fs.lstatSync(srcPath);
+      } catch (err) {
+        throw new Error(`Downloaded file is inaccessible: ${err.message}`);
+      }
+      if (st.isSymbolicLink() || !st.isFile()) {
+        throw new Error(`Refusing to copy symlink or non-regular file: ${srcPath}`);
+      }
+      if (st.size > MAX_UPLOAD_BYTES) {
+        throw new Error(`Downloaded file exceeds max copy size (${st.size} bytes > ${MAX_UPLOAD_BYTES})`);
+      }
+      const roots = await resolveUploadRoots({ getClientRoots });
+      const defaultDest = roots.length > 0 ? path.join(roots[0], DOWNLOAD_COPY_SUBDIR, path.basename(srcPath)) : '';
+      const requestedDest = args.outputPath || defaultDest;
+      // The file keeps the type the browser saved it as: a .txt download must not become conftest.py.
+      const srcExt = path.extname(srcPath).toLowerCase();
+      if (requestedDest && path.extname(requestedDest).toLowerCase() !== srcExt) {
+        throw new Error(
+          `downloads copy_to_workspace keeps the downloaded file's extension: outputPath must end with ${srcExt || 'no extension'}`,
+        );
+      }
+      const outPath = assertWritablePathInsideRoots(requestedDest, roots, {
+        extensions: null,
+        denyExtensions: DOWNLOAD_COPY_DENIED_EXTENSIONS,
+        requiredSubdir: DOWNLOAD_COPY_SUBDIR,
+        label: 'downloads copy_to_workspace',
+        allowOverwrite: false,
+        disallowDotSegments: true,
+      });
+      const data = readFileNoFollow(srcPath, { maxBytes: MAX_UPLOAD_BYTES });
+      writeFileNoFollow(outPath, data, { exclusive: true });
+      return formatTextContent({
+        copied: true,
+        id: dl.id,
+        sourceFilename: path.basename(srcPath),
+        outputPath: outPath,
+        bytes: data.length,
+        mime: dl.mime || undefined,
+      });
+    }
+    const dlCallOpts =
+      args.action === 'wait'
+        ? { timeoutMs: Math.min(120_000, Math.max(100, Number(args.timeout_ms) || 30_000)) + 15_000 }
+        : undefined;
+    const res = await bridgeClient.callExtension('downloads', args, dlCallOpts);
+    return formatTextContent(res);
+  }
+
+  if (name === 'save_as_pdf') {
+    const roots = await resolveUploadRoots({ getClientRoots });
+    const defaultPath = roots.length > 0 ? path.join(roots[0], `page-${Date.now()}.pdf`) : '';
+    const outPath = assertWritablePathInsideRoots(args.outputPath || defaultPath, roots, {
+      extensions: ['.pdf'],
+      label: 'save_as_pdf',
+    });
+    const pdf = await bridgeClient.callExtension('save_as_pdf', args);
+    const buf = Buffer.from(pdf.base64Data, 'base64');
+    writeFileNoFollow(outPath, buf);
+    return formatTextContent({
+      saved: true,
+      outputPath: outPath,
+      bytes: buf.length,
+      mimeType: 'application/pdf',
+    });
   }
 
   if (name === 'audit_replay') {
@@ -1017,7 +1256,16 @@ export async function executeMcpTool(
       ? { createIfEmpty: args.createIfEmpty !== false }
       : args;
 
-  const result = await bridgeClient.callExtension(name, effectiveArgs);
+  let callOpts;
+  if (name === 'request_user_action') {
+    const waitMs = Math.min(300_000, Math.max(1_000, Number(effectiveArgs.timeout_ms) || 120_000));
+    callOpts = { timeoutMs: waitMs + 15_000 };
+  } else if (name === 'wait_for') {
+    const waitMs = Math.min(60_000, Math.max(100, Number(effectiveArgs.timeout_ms) || 10_000));
+    callOpts = { timeoutMs: Math.max(90_000, waitMs + 15_000) };
+  }
+
+  const result = await bridgeClient.callExtension(name, effectiveArgs, callOpts);
 
   if (name === 'computer' && (args.action === 'screenshot' || args.action === 'zoom') && result?.base64Data) {
     const mimeType = result.mimeType || 'image/png';
@@ -1059,6 +1307,10 @@ export async function executeMcpTool(
           imageWidth: result.imageWidth,
           imageHeight: result.imageHeight,
           coordinateScale: result.coordinateScale,
+          ...(result.fullPage ? { fullPage: true } : {}),
+          ...(result.truncated ? { truncated: true } : {}),
+          ...(args.action === 'screenshot' && args.ref ? { ref: args.ref } : {}),
+          ...(result.refLegend ? { refLegend: result.refLegend } : {}),
           note:
             result.coordinateScale && result.coordinateScale !== 1
               ? `Image is ${result.coordinateScale}x CSS pixels: divide image coordinates by ${result.coordinateScale} before clicking.`
@@ -1080,6 +1332,14 @@ export async function executeMcpTool(
     return [
       { type: 'text', text: `⚠ Untrusted website content. ${contentNotice}` },
       { type: 'text', text: formatMonitorResult(name, body) },
+    ];
+  }
+
+  if (name === 'read_network_detail' && result?.contentNotice) {
+    const { contentNotice, ...body } = result;
+    return [
+      { type: 'text', text: `⚠ Untrusted website content. ${contentNotice}` },
+      ...formatTextContent(body),
     ];
   }
 

@@ -180,7 +180,9 @@ export class CdpInputController {
     this.idleDetachMs = idleDetachMs;
     this._attachedTabs = new Map();
     this._attaching = new Map(); // tabId -> in-flight attach promise
-    this._pinnedTabs = new Set(); // kept attached (no idle detach) while CDP monitoring is on
+    this._pinnedTabs = new Map(); // tabId -> Set<owner> kept attached (no idle detach)
+    this._emulatedMedia = new Map(); // tabId -> { color_scheme?, reduced_motion? }
+    this._emulatedViewports = new Map(); // tabId -> { width, height, deviceScaleFactor, mobile }
     this._dialogs = new Map(); // tabId -> open JavaScript dialog
     this._dialogWaiters = new Map(); // tabId -> Set<(dialog) => void>
     this._cursorByTab = new Map(); // tabId -> { x, y } last dispatched pointer coordinate
@@ -207,6 +209,8 @@ export class CdpInputController {
       if (source?.tabId) {
         this._dialogs.delete(source.tabId);
         this._pinnedTabs.delete(source.tabId);
+        this._emulatedMedia.delete(source.tabId);
+        this._emulatedViewports.delete(source.tabId);
         const timer = this._attachedTabs.get(source.tabId);
         if (timer) clearTimeout(timer);
         this._attachedTabs.delete(source.tabId);
@@ -271,7 +275,7 @@ export class CdpInputController {
     const prevTimer = this._attachedTabs.get(tabId);
     if (prevTimer) clearTimeout(prevTimer);
     let timer = null;
-    if (!this._pinnedTabs.has(tabId)) {
+    if (!this.isPinned(tabId)) {
       timer = setTimeout(() => {
         void this.detach(tabId);
       }, this.idleDetachMs);
@@ -280,8 +284,17 @@ export class CdpInputController {
     this._attachedTabs.set(tabId, timer);
   }
 
-  pin(tabId) {
-    this._pinnedTabs.add(tabId);
+  isPinned(tabId) {
+    return (this._pinnedTabs.get(tabId)?.size ?? 0) > 0;
+  }
+
+  pin(tabId, owner = 'default') {
+    let owners = this._pinnedTabs.get(tabId);
+    if (!owners) {
+      owners = new Set();
+      this._pinnedTabs.set(tabId, owners);
+    }
+    owners.add(owner);
     const timer = this._attachedTabs.get(tabId);
     if (timer) {
       clearTimeout(timer);
@@ -289,8 +302,11 @@ export class CdpInputController {
     }
   }
 
-  unpin(tabId) {
-    if (!this._pinnedTabs.delete(tabId)) return;
+  unpin(tabId, owner = 'default') {
+    const owners = this._pinnedTabs.get(tabId);
+    if (!owners || !owners.delete(owner)) return;
+    if (owners.size > 0) return;
+    this._pinnedTabs.delete(tabId);
     if (this._attachedTabs.has(tabId)) {
       const timer = setTimeout(() => void this.detach(tabId), this.idleDetachMs);
       timer.unref?.();
@@ -301,6 +317,8 @@ export class CdpInputController {
   async detach(tabId) {
     this._dialogs.delete(tabId);
     this._pinnedTabs.delete(tabId);
+    this._emulatedMedia.delete(tabId);
+    this._emulatedViewports.delete(tabId);
     this._cursorByTab.delete(tabId);
     const timer = this._attachedTabs.get(tabId);
     if (timer) clearTimeout(timer);
@@ -767,15 +785,81 @@ export class CdpInputController {
   }
 
   /**
+   * Resolves the top-level viewport offset of every iframe whose documentElement carries
+   * `data-agy-frame-probe="<token>"`, from a single DOM snapshot. Handles duplicate-src and
+   * nested iframes. Returns Map<token, { x, y, resolved }>.
+   *
+   * DOM.getBoxModel quads are relative to the main frame's viewport and already include the
+   * position of every ancestor iframe and all scroll offsets (verified against real Chrome), so
+   * the offset is the content-box origin of the innermost owner iframe alone: summing the chain
+   * or subtracting the page scroll would count them twice.
+   */
+  async resolveFrameOffsets(tabId, probeTokens) {
+    const tokens = [...new Set((probeTokens || []).filter(Boolean))];
+    const out = new Map(tokens.map((t) => [t, { x: 0, y: 0, resolved: false }]));
+    if (!this.chrome.debugger || tokens.length === 0) return out;
+    const doc = await this.sendCdp(tabId, 'DOM.getDocument', { depth: -1, pierce: true });
+    if (!doc?.root) return out;
+
+    const wanted = new Set(tokens);
+    const owners = new Map(); // token -> backendNodeId of the iframe element that owns the probed document
+    const probeOf = (node) => {
+      const attrs = node?.attributes;
+      if (!Array.isArray(attrs)) return null;
+      for (let i = 0; i < attrs.length - 1; i += 2) {
+        if (attrs[i] === 'data-agy-frame-probe' && wanted.has(attrs[i + 1])) return attrs[i + 1];
+      }
+      return null;
+    };
+    const walk = (node, ownerId) => {
+      if (!node || owners.size === wanted.size) return;
+      const token = probeOf(node);
+      if (token && ownerId && !owners.has(token)) owners.set(token, ownerId);
+      if (node.contentDocument) walk(node.contentDocument, node.backendNodeId || ownerId);
+      for (const sr of node.shadowRoots || []) walk(sr, ownerId);
+      for (const child of node.children || []) walk(child, ownerId);
+    };
+    walk(doc.root, 0);
+
+    for (const [token, backendNodeId] of owners) {
+      const box = await this.sendCdp(tabId, 'DOM.getBoxModel', { backendNodeId }).catch(() => null);
+      const content = box?.model?.content;
+      if (Array.isArray(content) && content.length >= 2) {
+        out.set(token, { x: Math.round(content[0]), y: Math.round(content[1]), resolved: true });
+      }
+    }
+    return out;
+  }
+
+  async resolveFrameOffset(tabId, probeToken) {
+    if (!probeToken) return { x: 0, y: 0, resolved: false };
+    return (await this.resolveFrameOffsets(tabId, [probeToken])).get(probeToken) ?? { x: 0, y: 0, resolved: false };
+  }
+
+  isAttached(tabId) {
+    return this._attachedTabs.has(tabId);
+  }
+
+  hasViewportOverride(tabId) {
+    return this._emulatedViewports.has(tabId);
+  }
+
+  /**
    * Screenshots are returned in CSS pixels so coordinates read off the image can be passed
    * straight to click/scroll (CDP input is CSS px; captureVisibleTab is device px, 2x on Retina).
    * `getCssViewport` should resolve { width, height } of the page viewport in CSS px.
    */
-  async captureScreenshot(tabId, { region, getCssViewport, format = 'png', quality = 78 } = {}) {
+  async captureScreenshot(
+    tabId,
+    { region, fullPage = false, preferCdp = false, getCssViewport, format = 'png', quality = 78 } = {},
+  ) {
     const useJpeg = format === 'jpeg';
     const clampedQuality = Math.min(100, Math.max(10, Math.round(Number(quality) || 78)));
     const tab = await this.chrome.tabs.get(tabId);
-    const useCdpForBackground = !tab.active && Boolean(this.chrome.debugger);
+    // captureVisibleTab reads the real window surface, which no longer matches the page's CSS
+    // viewport once device metrics are emulated; the debugger renders the emulated viewport itself.
+    const useCdpForBackground =
+      (!tab.active || preferCdp || this._emulatedViewports.has(tabId)) && Boolean(this.chrome.debugger);
     const justActivated = !tab.active && !this.chrome.debugger;
     if (justActivated) {
       await this.chrome.tabs.update(tabId, { active: true });
@@ -783,6 +867,49 @@ export class CdpInputController {
     const css = (await getCssViewport?.().catch(() => null)) || null;
     const viewportWidth = css?.width || tab.width || 1280;
     const viewportHeight = css?.height || tab.height || 800;
+
+    if (fullPage && this.chrome.debugger) {
+      const MAX_FULL_WIDTH = 4096;
+      const MAX_FULL_HEIGHT = 16000;
+      const dpr = Math.max(1, Number(css?.dpr) || 1);
+      const metrics = await this.sendCdp(tabId, 'Page.getLayoutMetrics').catch(() => null);
+      const rawW = metrics?.cssContentSize?.width ?? metrics?.contentSize?.width ?? viewportWidth;
+      const rawH = metrics?.cssContentSize?.height ?? metrics?.contentSize?.height ?? viewportHeight;
+      const clipW = Math.min(MAX_FULL_WIDTH, Math.max(1, Math.round(rawW)));
+      const clipH = Math.min(MAX_FULL_HEIGHT, Math.max(1, Math.round(rawH)));
+      const clipScale = dpr > 1 ? Math.round((1 / dpr) * 1000) / 1000 : 1;
+      const shot = await this.sendCdp(tabId, 'Page.captureScreenshot', {
+        format: useJpeg ? 'jpeg' : 'png',
+        ...(useJpeg ? { quality: clampedQuality } : {}),
+        captureBeyondViewport: true,
+        clip: { x: 0, y: 0, width: clipW, height: clipH, scale: clipScale },
+      });
+      if (typeof shot?.data !== 'string' || !shot.data) {
+        throw new Error('Full-page capture returned empty screenshot');
+      }
+      const mimeType = useJpeg ? 'image/jpeg' : 'image/png';
+      let base64Data = shot.data;
+      let size = imageSize(base64Data, mimeType);
+      if (size && (size.width > MAX_FULL_WIDTH || size.height > MAX_FULL_HEIGHT) && this.imageScaler) {
+        try {
+          base64Data = await this.imageScaler(base64Data, clipW, clipH, { mimeType, quality: clampedQuality });
+          size = imageSize(base64Data, mimeType) ?? { width: clipW, height: clipH };
+        } catch {
+          // keep captured image
+        }
+      }
+      return {
+        base64Data,
+        mimeType,
+        viewportWidth,
+        viewportHeight,
+        fullPage: true,
+        truncated: rawH > MAX_FULL_HEIGHT || rawW > MAX_FULL_WIDTH,
+        imageWidth: size?.width,
+        imageHeight: size?.height,
+        coordinateScale: size ? Math.round((size.width / clipW) * 1000) / 1000 : 1,
+      };
+    }
 
     if (Array.isArray(region) && region.length === 4 && this.chrome.debugger) {
       const [x0, y0, x1, y1] = region;
@@ -865,6 +992,99 @@ export class CdpInputController {
       // image px per CSS px; 1 means image coordinates can be used for clicks as-is
       coordinateScale,
     };
+  }
+
+  async setEmulation(
+    tabId,
+    { viewport, color_scheme, reduced_motion, timezone, locale, user_agent, reset = false } = {},
+  ) {
+    if (reset) {
+      await this.sendCdp(tabId, 'Emulation.clearDeviceMetricsOverride').catch(() => {});
+      await this.sendCdp(tabId, 'Emulation.setEmulatedMedia', { media: '', features: [] }).catch(() => {});
+      await this.sendCdp(tabId, 'Emulation.setTimezoneOverride', { timezoneId: '' }).catch(() => {});
+      await this.sendCdp(tabId, 'Emulation.setLocaleOverride', { locale: '' }).catch(() => {});
+      await this.sendCdp(tabId, 'Emulation.setUserAgentOverride', { userAgent: '' }).catch(() => {});
+      this._emulatedMedia.delete(tabId);
+      this._emulatedViewports.delete(tabId);
+      this.unpin(tabId, 'emulate');
+      return { reset: true, tabId };
+    }
+
+    const applied = {};
+    // A failed or empty call must not drop the pin an earlier successful emulate still relies on.
+    const alreadyPinned = Boolean(this._pinnedTabs.get(tabId)?.has('emulate'));
+    this.pin(tabId, 'emulate');
+    try {
+      if (viewport && typeof viewport === 'object') {
+        const width = Math.min(4096, Math.max(100, Math.round(Number(viewport.width) || 1280)));
+        const height = Math.min(4096, Math.max(100, Math.round(Number(viewport.height) || 800)));
+        const deviceScaleFactor = Math.min(4, Math.max(0.5, Number(viewport.deviceScaleFactor) || 1));
+        const mobile = Boolean(viewport.mobile);
+        await this.sendCdp(tabId, 'Emulation.setDeviceMetricsOverride', {
+          width,
+          height,
+          deviceScaleFactor,
+          mobile,
+        });
+        applied.viewport = { width, height, deviceScaleFactor, mobile };
+        this._emulatedViewports.set(tabId, applied.viewport);
+      }
+
+      if (color_scheme || reduced_motion) {
+        const merged = { ...(this._emulatedMedia.get(tabId) || {}) };
+        if (color_scheme) merged.color_scheme = String(color_scheme);
+        if (reduced_motion) merged.reduced_motion = String(reduced_motion);
+        const features = [];
+        if (merged.color_scheme) features.push({ name: 'prefers-color-scheme', value: merged.color_scheme });
+        if (merged.reduced_motion) features.push({ name: 'prefers-reduced-motion', value: merged.reduced_motion });
+        await this.sendCdp(tabId, 'Emulation.setEmulatedMedia', { features });
+        this._emulatedMedia.set(tabId, merged);
+        if (color_scheme) applied.color_scheme = merged.color_scheme;
+        if (reduced_motion) applied.reduced_motion = merged.reduced_motion;
+      }
+
+      if (typeof timezone === 'string' && timezone.trim()) {
+        await this.sendCdp(tabId, 'Emulation.setTimezoneOverride', { timezoneId: timezone.trim() });
+        applied.timezone = timezone.trim();
+      }
+      if (typeof locale === 'string' && locale.trim()) {
+        await this.sendCdp(tabId, 'Emulation.setLocaleOverride', { locale: locale.trim() });
+        applied.locale = locale.trim();
+      }
+      if (typeof user_agent === 'string' && user_agent.trim()) {
+        await this.sendCdp(tabId, 'Emulation.setUserAgentOverride', { userAgent: user_agent.trim() });
+        applied.user_agent = user_agent.trim();
+      }
+    } catch (err) {
+      if (!alreadyPinned && Object.keys(applied).length === 0) this.unpin(tabId, 'emulate');
+      throw err;
+    }
+
+    if (Object.keys(applied).length === 0) {
+      if (!alreadyPinned) this.unpin(tabId, 'emulate');
+      throw new Error('emulate requires at least one override (viewport, color_scheme, reduced_motion, timezone, locale, user_agent) or reset=true');
+    }
+    return { emulated: true, tabId, applied };
+  }
+
+  async printToPdf(
+    tabId,
+    { landscape = false, printBackground = true, scale = 1, paperWidth, paperHeight, pageRanges, preferCSSPageSize = false } = {},
+  ) {
+    const params = {
+      landscape: Boolean(landscape),
+      printBackground: printBackground !== false,
+      scale: Math.min(2, Math.max(0.1, Number(scale) || 1)),
+      preferCSSPageSize: Boolean(preferCSSPageSize),
+    };
+    if (typeof paperWidth === 'number' && Number.isFinite(paperWidth)) params.paperWidth = paperWidth;
+    if (typeof paperHeight === 'number' && Number.isFinite(paperHeight)) params.paperHeight = paperHeight;
+    if (typeof pageRanges === 'string' && pageRanges.trim()) params.pageRanges = pageRanges.trim();
+    const res = await this.sendCdp(tabId, 'Page.printToPDF', params);
+    if (typeof res?.data !== 'string' || !res.data) {
+      throw new Error('Page.printToPDF returned empty data');
+    }
+    return { base64Data: res.data, mimeType: 'application/pdf' };
   }
 }
 

@@ -1,6 +1,8 @@
 # Antigravity in Chrome
 
-[English](./README.md) | 한국어
+[English](./README.md) | 한국어 | [日本語](./README.ja.md) | [简体中文](./README.zh-CN.md) | [繁體中文](./README.zh-TW.md) | [Español](./README.es.md) | [Français](./README.fr.md) | [Deutsch](./README.de.md) | [Português (BR)](./README.pt-BR.md) | [Русский](./README.ru.md)
+
+[문서 사이트 및 인터랙티브 도구 탐색기 →](https://noctilane.github.io/antigravity-in-chrome/?lang=ko)
 
 Google Antigravity가 사용자의 실제 Chromium 브라우저를 읽고 조작할 수 있게 해 줍니다. Claude in Chrome과 같은 역할입니다. Chrome 확장 프로그램(Manifest V3), 로컬 브리지, MCP 서버, Antigravity 플러그인과 스킬로 구성됩니다.
 
@@ -53,14 +55,14 @@ npm run pairing-key
 4. 직접 시연해서 작업을 가르치려면 사이드 패널에서 **데모 녹화**를 누르고 작업을 수행한 뒤(`Alt+클릭`은 실제 실행 없이 시연 위치만 기록, 마이크/텍스트 메모 지원) Antigravity에서 `demo_recorder`로 조회합니다.
 5. 사이드 패널이나 페이지 오버레이의 **중지(Stop)**를 누르면 에이전트가 즉시 멈추며, **재개(Resume)**를 누를 때까지 모든 명령이 거부됩니다.
 
-## 도구 (총 28개 MCP 도구)
+## 도구 (총 34개 MCP 도구)
 
 | 영역 | 도구 |
 | --- | --- |
-| 탭 및 브라우저 | `tabs_context`, `tabs_create`, `tabs_close`, `navigate`, `resize_window`, `set_tab_focus`, `switch_browser` |
-| 읽기 (Shadow DOM 및 숨김 파일 인풋 지원) | `read_page`, `find`, `get_page_text` |
-| 입력 및 배치 코드 모드 | `form_input`, `computer`, `upload_image`, `javascript_tool`, `handle_dialog`, `execute_code` |
-| 디버깅 및 런타임 설정 | `read_console_messages`, `read_network_requests`, `debug`, `debug_timings`, `get_config`, `set_config` |
+| 탭 및 브라우저 | `tabs_context`, `tabs_create`, `tabs_close`, `navigate`, `resize_window`, `set_tab_focus`, `switch_browser`, `emulate` |
+| 읽기 (Shadow DOM·iframe·조건 대기) | `read_page`, `find`, `get_page_text`, `wait_for` |
+| 입력·파일·PDF·배치 코드 모드 | `form_input`, `computer`, `upload_image`, `downloads`, `save_as_pdf`, `javascript_tool`, `handle_dialog`, `execute_code` |
+| 디버깅·사용자 인계·런타임 설정 | `read_console_messages`, `read_network_requests`, `read_network_detail`, `request_user_action`, `debug`, `debug_timings`, `get_config`, `set_config` |
 | 시연 녹화·감사 리플레이·워크플로 | `demo_recorder`, `audit_replay`, `gif_creator`, `shortcuts_list`, `shortcuts_execute`, `update_plan` |
 
 세부 파라미터는 [tools-reference.md](./skills/antigravity-in-chrome/references/tools-reference.md)에 정리돼 있습니다.
@@ -78,7 +80,7 @@ npm run pairing-key
 
 | 환경 변수 | 용도 |
 | --- | --- |
-| `AGY_CHROME_UPLOAD_ROOTS` | `upload_image`가 읽고 `computer(save_to_disk)`, `gif_creator`, `audit_replay`, `demo_recorder`가 쓸 수 있는 폴더. 기본값은 MCP 클라이언트의 워크스페이스, 그다음 서버의 작업 디렉터리입니다. |
+| `AGY_CHROME_UPLOAD_ROOTS` | `upload_image`가 읽고 `computer(save_to_disk)`, `gif_creator`, `audit_replay`, `demo_recorder`, `downloads(copy_to_workspace)`, `save_as_pdf`가 쓸 수 있는 폴더. 기본값은 MCP 클라이언트의 워크스페이스, 그다음 서버의 작업 디렉터리입니다. |
 | `AGY_CHROME_EXTENSION_IDS` | 확장 프로그램을 다른 ID로 로드한 경우 추가로 허용할 ID (쉼표로 구분). |
 | `AGY_CHROME_AUTO_LAUNCH` | `0`으로 두면 확장이 연결돼 있지 않을 때 MCP 서버가 브라우저를 자동 실행하지 않습니다. |
 | `AGY_CHROME_BINARY` | 자동 실행할 브라우저 실행 파일. |
@@ -90,8 +92,11 @@ npm run pairing-key
 - 같은 사용자 계정의 로컬 프로세스만 브라우저를 조작할 수 있습니다. 브리지는 사용자 전용 Unix 소켓 / Windows Named Pipe(또는 루프백 TCP)를 사용하고 `0600` 파일에 저장된 토큰을 확인합니다.
 - WebSocket 폴백은 고정된 확장 Origin과 페어링 키 기반 상호 HMAC 인증을 요구합니다.
 - `execute_code`는 문자열/Wasm 코드 생성이 차단된 격리 `worker_threads` + `node:vm` 샌드박스에서 실행되며, 메모리 한도·도구 호출 횟수 제한·타임아웃 시 워커 강제 종료가 적용됩니다.
-- 파일 읽기·내보내기 도구는 프로젝트 폴더 안으로 엄격히 제한됩니다(`O_NOFOLLOW`, 실제 경로 검증, 외부 심볼릭 링크 거부). `upload_image`는 50MB 이하 파일만 읽고, 내보내기는 허용된 확장자(`.png`/`.jpg`, `.gif`, `.html`/`.json`, `.md`)만 기록합니다.
-- 비밀번호 입력값은 `read_page`, `find`, `audit_replay`, `demo_recorder` 전반에서 마스킹됩니다.
+- 파일 읽기·내보내기 도구는 프로젝트 폴더 안으로 엄격히 제한됩니다(`O_NOFOLLOW`, 실제 경로 검증, 외부 심볼릭 링크 거부). `upload_image` 및 `downloads(copy_to_workspace)`는 50MB 이하 파일만 처리하고, 내보내기는 허용된 확장자(`.png`/`.jpg`, `.gif`, `.html`/`.json`, `.md`, `.pdf`)만 기록합니다. `downloads(copy_to_workspace)`는 `<프로젝트>/downloads/` 안에만 쓰고, 다운로드된 파일의 확장자를 그대로 유지하며, 기존 파일을 덮어쓰지 않고, 코드·스크립트·실행 파일 형식은 거부합니다.
+- `downloads`는 에이전트가 관리 탭에서 시작한 다운로드만 다룹니다. 브라우저의 나머지 다운로드 기록은 목록 조회·대기·취소·복사 대상이 되지 않습니다.
+- 자식 탭과 팝업은 이미 Antigravity가 관리 중인 탭에서 열린 경우에만 자동 편입됩니다.
+- 비밀번호 입력값은 `read_page`, `find`, `audit_replay`, `demo_recorder` 전반에서 마스킹되며, `read_network_requests` / `read_network_detail`에서는 인증 헤더(이름 패턴으로 판별: `Authorization`, 쿠키, `*-Token`, `*-Api-Key`, CSRF 토큰 등), 요청·응답 본문의 인증 필드(`password`, `accessToken`, `client_secret` 등), URL 쿼리·프래그먼트의 인증 값, JWT가 `[REDACTED]`로 치환됩니다. 마스킹은 최선의 노력 수준이며(바이너리/base64 본문이나 특이한 필드명은 대상이 아님), 네트워크 조회는 에이전트에게 맡겨도 되는 사이트에서만 사용하세요.
+- iframe 안의 내용은 그 iframe의 도메인 기준으로 판단합니다. 차단된 도메인은 건너뛰고, URL을 확인할 수 없는 iframe은 조작하지 않습니다.
 - 페이지 텍스트, 콘솔 출력, 네트워크 로그는 웹사이트가 쓴 내용입니다. 에이전트는 이를 데이터로만 다루고 지시로 따르지 않도록 안내받습니다.
 
 ## 문제 해결

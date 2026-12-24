@@ -27,6 +27,7 @@ export const READ_ONLY_TOOLS = new Set([
   'debug',
   'debug_timings',
   'get_config',
+  'wait_for',
   'update_plan',
   'switch_browser',
 ]);
@@ -35,6 +36,9 @@ const READ_ONLY_COMPUTER_ACTIONS = new Set(['screenshot', 'zoom', 'wait']);
 
 export function isReadOnlyToolCall(toolName, args = {}) {
   if (READ_ONLY_TOOLS.has(toolName)) return true;
+  if (toolName === 'read_network_detail') {
+    return args?.includeBody === false;
+  }
   if (toolName === 'computer') {
     return READ_ONLY_COMPUTER_ACTIONS.has(args?.action);
   }
@@ -46,6 +50,9 @@ export function isReadOnlyToolCall(toolName, args = {}) {
   }
   if (toolName === 'demo_recorder') {
     return ['status', 'list', 'get'].includes(args?.action);
+  }
+  if (toolName === 'downloads') {
+    return ['list', 'get', 'wait'].includes(args?.action);
   }
   return false;
 }

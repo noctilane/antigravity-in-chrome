@@ -1,6 +1,8 @@
 # Antigravity in Chrome
 
-English | [한국어](./README.ko.md)
+English | [한국어](./README.ko.md) | [日本語](./README.ja.md) | [简体中文](./README.zh-CN.md) | [繁體中文](./README.zh-TW.md) | [Español](./README.es.md) | [Français](./README.fr.md) | [Deutsch](./README.de.md) | [Português (BR)](./README.pt-BR.md) | [Русский](./README.ru.md)
+
+[Documentation & Interactive Tool Explorer →](https://noctilane.github.io/antigravity-in-chrome/)
 
 Lets Google Antigravity read and control your real Chromium browser, the way Claude in Chrome does. It ships as a Chrome extension (Manifest V3), a local bridge, an MCP server, and an Antigravity plugin with skills.
 
@@ -53,14 +55,14 @@ Paste the printed key into the side panel under **Bridge Pairing** and click **P
 4. To teach a workflow by demonstration, click **Record Demo** in the side panel (hold `Alt` while clicking to demonstrate a button without firing it, and add spoken or typed notes), then ask Antigravity to inspect `demo_recorder`.
 5. Click **Stop** in the side panel or on the page overlay to halt the agent. Every command is refused until you click **Resume** in the side panel.
 
-## Tools (28 MCP Tools)
+## Tools (34 MCP Tools)
 
 | Area | Tools |
 | --- | --- |
-| Tabs & Browsers | `tabs_context`, `tabs_create`, `tabs_close`, `navigate`, `resize_window`, `set_tab_focus`, `switch_browser` |
-| Reading (Shadow DOM aware) | `read_page`, `find`, `get_page_text` |
-| Input & Batch Code Mode | `form_input`, `computer`, `upload_image`, `javascript_tool`, `handle_dialog`, `execute_code` |
-| Debugging & Config | `read_console_messages`, `read_network_requests`, `debug`, `debug_timings`, `get_config`, `set_config` |
+| Tabs & Browsers | `tabs_context`, `tabs_create`, `tabs_close`, `navigate`, `resize_window`, `set_tab_focus`, `switch_browser`, `emulate` |
+| Reading (Shadow DOM & iframe aware) | `read_page`, `find`, `get_page_text`, `wait_for` |
+| Input, Files & Batch Code Mode | `form_input`, `computer`, `upload_image`, `downloads`, `save_as_pdf`, `javascript_tool`, `handle_dialog`, `execute_code` |
+| Debugging, Handoff & Config | `read_console_messages`, `read_network_requests`, `read_network_detail`, `request_user_action`, `debug`, `debug_timings`, `get_config`, `set_config` |
 | Recording, Audit & Workflows | `demo_recorder`, `audit_replay`, `gif_creator`, `shortcuts_list`, `shortcuts_execute`, `update_plan` |
 
 Parameters are listed in [tools-reference.md](./skills/antigravity-in-chrome/references/tools-reference.md).
@@ -78,7 +80,7 @@ Parameters are listed in [tools-reference.md](./skills/antigravity-in-chrome/ref
 
 | Variable | Purpose |
 | --- | --- |
-| `AGY_CHROME_UPLOAD_ROOTS` | Folders that `upload_image` may read and `computer(save_to_disk)`, `gif_creator`, `audit_replay`, and `demo_recorder` may write to. Defaults to the MCP client's workspace, then the server's working directory. |
+| `AGY_CHROME_UPLOAD_ROOTS` | Folders that `upload_image` may read and `computer(save_to_disk)`, `gif_creator`, `audit_replay`, `demo_recorder`, `downloads(copy_to_workspace)`, and `save_as_pdf` may write to. Defaults to the MCP client's workspace, then the server's working directory. |
 | `AGY_CHROME_EXTENSION_IDS` | Extra extension IDs to accept, comma-separated, if you load the extension under a different ID. |
 | `AGY_CHROME_AUTO_LAUNCH` | Set to `0` to stop the MCP server from launching a browser when the extension is not connected. |
 | `AGY_CHROME_BINARY` | Browser binary to launch. |
@@ -90,8 +92,11 @@ Parameters are listed in [tools-reference.md](./skills/antigravity-in-chrome/ref
 - Only local processes running as your user can drive the browser. The bridge uses per-user Unix domain sockets / Windows Named Pipes (or loopback TCP) and checks a token stored in a `0600` file.
 - The WebSocket fallback requires the fixed extension origin and mutual HMAC challenge-response authentication with the pairing key.
 - `execute_code` runs inside an isolated `worker_threads` + `node:vm` context with string/Wasm code generation disabled, memory caps, tool-call budgets, and hard worker termination on timeout.
-- File reads and exports are strictly confined to the project folder (`O_NOFOLLOW`, realpath validation, symlink escape rejection): `upload_image` reads up to 50 MB, and exports only write allowed extensions (`.png`/`.jpg`, `.gif`, `.html`/`.json`, `.md`).
-- Password values are masked across `read_page`, `find`, `audit_replay`, and `demo_recorder`.
+- File reads and exports are strictly confined to the project folder (`O_NOFOLLOW`, realpath validation, symlink escape rejection): `upload_image` and `downloads(copy_to_workspace)` enforce a 50 MB cap, and exports only write allowed extensions (`.png`/`.jpg`, `.gif`, `.html`/`.json`, `.md`, `.pdf`). `downloads(copy_to_workspace)` writes only inside `<project>/downloads/`, keeps the downloaded file's own extension, never overwrites, and refuses code, script, and executable file types.
+- `downloads` only exposes downloads the agent started on a managed tab; the rest of your browser's download history is never listed, waited on, canceled, or copied.
+- Child tabs and popups are auto-adopted strictly when opened by a tab already managed by Antigravity.
+- Password values are masked across `read_page`, `find`, `audit_replay`, and `demo_recorder`; in `read_network_requests` / `read_network_detail`, credential headers (matched by name pattern: `Authorization`, cookies, `*-Token`, `*-Api-Key`, CSRF tokens, ...), credential fields in request/response bodies (`password`, `accessToken`, `client_secret`, ...), URL query/fragment credentials, and bare JWTs are replaced with `[REDACTED]`. Redaction is best effort (binary/base64 bodies and unusual field names are not covered), so keep network inspection to sites you trust the agent with.
+- Content inside iframes is judged by the iframe's own domain: blocked domains are skipped, and an iframe whose URL cannot be verified is never acted on.
 - Page text, console output, and network logs are written by websites. The agent is instructed to treat them as data and never as instructions.
 
 ## Troubleshooting

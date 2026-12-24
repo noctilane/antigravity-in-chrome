@@ -42,3 +42,52 @@ test('Every message key referenced by the extension exists', () => {
   assert.ok(refs.size > 40, `found ${refs.size} references`);
   for (const key of refs) assert.ok(messages.en[key], `missing en message: ${key}`);
 });
+
+test('Every major-language README exists and cross-links cleanly', () => {
+  const ROOT = path.join(EXT, '..');
+  const readmes = [
+    'README.md',
+    'README.ko.md',
+    'README.ja.md',
+    'README.zh-CN.md',
+    'README.zh-TW.md',
+    'README.es.md',
+    'README.fr.md',
+    'README.de.md',
+    'README.pt-BR.md',
+    'README.ru.md',
+  ];
+  for (const file of readmes) {
+    const full = path.join(ROOT, file);
+    assert.ok(fs.existsSync(full), `missing ${file}`);
+    const content = fs.readFileSync(full, 'utf8');
+    assert.match(content, /https:\/\/noctilane\.github\.io\/antigravity-in-chrome\//, `${file} should link to GitHub Pages`);
+    for (const target of readmes) {
+      if (target === file) continue;
+      assert.ok(content.includes(`./${target}`), `${file} missing link to ./${target}`);
+    }
+  }
+});
+
+test('GitHub Pages docs/data/i18n.js has complete 10-language UI keys and matches all MCP TOOL_DEFINITIONS', async () => {
+  const vm = await import('node:vm');
+  const { TOOL_DEFINITIONS } = await import('../src/mcp/tools.mjs');
+  const ROOT = path.join(EXT, '..');
+  const i18nSrc = fs.readFileSync(path.join(ROOT, 'docs', 'data', 'i18n.js'), 'utf8');
+  const sandbox = {};
+  vm.runInNewContext(i18nSrc, sandbox);
+  const { LANGUAGES, UI, TOOLS } = sandbox.AGY_I18N;
+
+  assert.equal(LANGUAGES.length, 10);
+  const enKeys = Object.keys(UI.en).sort();
+  for (const { code } of LANGUAGES) {
+    assert.ok(UI[code], `missing UI locale ${code}`);
+    assert.deepEqual(Object.keys(UI[code]).sort(), enKeys, `UI key mismatch for ${code}`);
+  }
+
+  const expectedTools = TOOL_DEFINITIONS.map((t) => t.name).sort();
+  const docsTools = Array.from(TOOLS, (t) => t.name).sort();
+  assert.deepEqual(docsTools, expectedTools);
+});
+
+

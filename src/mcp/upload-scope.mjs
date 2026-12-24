@@ -99,9 +99,14 @@ export function readFileNoFollow(realPath, { maxBytes = MAX_UPLOAD_BYTES } = {})
 }
 
 /** Writes to a validated path, refusing to follow a symlink placed there after validation. */
-export function writeFileNoFollow(realPath, data) {
+export function writeFileNoFollow(realPath, data, { exclusive = false } = {}) {
   fs.mkdirSync(path.dirname(realPath), { recursive: true });
-  const fd = fs.openSync(realPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | O_NOFOLLOW, 0o644);
+  const flags =
+    fs.constants.O_WRONLY |
+    fs.constants.O_CREAT |
+    (exclusive ? fs.constants.O_EXCL : fs.constants.O_TRUNC) |
+    O_NOFOLLOW;
+  const fd = fs.openSync(realPath, flags, 0o644);
   try {
     fs.writeFileSync(fd, data);
   } finally {
@@ -110,14 +115,22 @@ export function writeFileNoFollow(realPath, data) {
 }
 
 /**
- * Validates a write destination: must end in one of `extensions`, resolve inside a root
+ * Validates a write destination: must end in one of `extensions` (and in none of `denyExtensions`),
+ * sit under `<root>/<requiredSubdir>/` when one is given, resolve inside a root
  * (checked against the nearest existing ancestor's real path, before any mkdir), and must
  * not be an existing symlink or non-regular file. Returns the absolute path to write.
  */
 export function assertWritablePathInsideRoots(
   outputPath,
   roots,
-  { extensions = ['.gif'], label = 'gif_creator export' } = {},
+  {
+    extensions = ['.gif'],
+    denyExtensions = null,
+    requiredSubdir = '',
+    label = 'gif_creator export',
+    allowOverwrite = true,
+    disallowDotSegments = false,
+  } = {},
 ) {
   if (typeof outputPath !== 'string' || outputPath.trim() === '') {
     throw new Error('outputPath is required');
@@ -128,8 +141,12 @@ export function assertWritablePathInsideRoots(
     );
   }
   const target = path.resolve(outputPath);
-  if (!extensions.includes(path.extname(target).toLowerCase())) {
+  if (Array.isArray(extensions) && !extensions.includes(path.extname(target).toLowerCase())) {
     throw new Error(`outputPath must end with ${extensions.join(' / ')}`);
+  }
+  const targetExt = path.extname(target).toLowerCase();
+  if (denyExtensions?.has?.(targetExt)) {
+    throw new Error(`${label} refuses to write ${targetExt} files: code, scripts and executables are never created from web content`);
   }
 
   let ancestor = path.dirname(target);
@@ -144,14 +161,33 @@ export function assertWritablePathInsideRoots(
   if (!realAncestor) throw new Error(`Cannot resolve directory for ${outputPath}`);
   const realTarget = path.join(realAncestor, ...missing, path.basename(target));
   const realRoots = roots.map(realpathOrNull).filter(Boolean);
-  if (!realRoots.some((root) => isInside(root, realTarget))) {
+  const matchedRoot = realRoots.find((root) => isInside(root, realTarget));
+  if (!matchedRoot) {
     throw new Error(`${label} only writes inside the project directory (${roots.join(', ')})`);
+  }
+
+  if (requiredSubdir) {
+    // Confines web-supplied files to one folder, away from paths tooling loads automatically.
+    const relSegments = path.relative(matchedRoot, realTarget).split(path.sep).filter(Boolean);
+    if (relSegments.length < 2 || relSegments[0] !== requiredSubdir) {
+      throw new Error(`${label} only writes inside ${path.join(matchedRoot, requiredSubdir)}${path.sep}`);
+    }
+  }
+
+  if (disallowDotSegments) {
+    const relSegments = path.relative(matchedRoot, realTarget).split(path.sep).filter(Boolean);
+    if (relSegments.some((seg) => seg.startsWith('.'))) {
+      throw new Error(`${label} refuses to write into hidden or dot-prefixed paths: ${outputPath}`);
+    }
   }
 
   try {
     const st = fs.lstatSync(realTarget);
     if (st.isSymbolicLink() || !st.isFile()) {
       throw new Error(`Refusing to overwrite non-regular file or symlink: ${outputPath}`);
+    }
+    if (!allowOverwrite) {
+      throw new Error(`${label} refuses to overwrite existing file: ${outputPath}`);
     }
   } catch (err) {
     if (err.code !== 'ENOENT') throw err;

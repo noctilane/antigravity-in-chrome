@@ -187,5 +187,11 @@
   },
   "btnAddNote": {
     "message": "新增備註"
+  },
+  "btnContinue": {
+    "message": "繼續"
+  },
+  "btnCancel": {
+    "message": "取消"
   }
 }
