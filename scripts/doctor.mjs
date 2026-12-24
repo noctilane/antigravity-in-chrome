@@ -27,6 +27,7 @@ function probeHubHealth(state, { createConnection, timeoutMs = 1500 } = {}) {
         : { hostname: state.host || '127.0.0.1', port: state.port };
 
     let settled = false;
+    let timer = null;
     const finish = (value) => {
       if (settled) return;
       settled = true;
@@ -52,7 +53,7 @@ function probeHubHealth(state, { createConnection, timeoutMs = 1500 } = {}) {
       return;
     }
 
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       req.destroy(new Error('Health probe timed out'));
       finish({ reachable: false, error: 'Health probe timed out' });
     }, timeoutMs);

@@ -825,7 +825,9 @@ export const TOOL_DEFINITIONS = [
 
 // MCP 2025-03-26 ToolAnnotations for client UI hints and read-only safety classification.
 export const TOOL_ANNOTATIONS = {
-  tabs_context: { title: 'List Managed Tabs', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  // Hints describe the worst case of a tool: tabs_context opens a tab unless createIfEmpty is false,
+  // and the export tools overwrite an existing file at outputPath.
+  tabs_context: { title: 'List Managed Tabs', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   tabs_create: { title: 'Create Managed Tab', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   tabs_close: { title: 'Close or Detach Tab', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   navigate: { title: 'Navigate Tab', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -840,7 +842,7 @@ export const TOOL_ANNOTATIONS = {
   read_network_requests: { title: 'Read Network Requests', readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   resize_window: { title: 'Resize Browser Window', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   upload_image: { title: 'Upload Workspace File', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
-  gif_creator: { title: 'Record & Export GIF', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  gif_creator: { title: 'Record & Export GIF', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   shortcuts_list: { title: 'List Saved Shortcuts', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   shortcuts_execute: { title: 'Run Saved Shortcut', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   set_tab_focus: { title: 'Focus Managed Tab', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -851,14 +853,14 @@ export const TOOL_ANNOTATIONS = {
   set_config: { title: 'Update Automation Config', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   switch_browser: { title: 'Switch Target Browser', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   execute_code: { title: 'Run Sandboxed Code Batch', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
-  audit_replay: { title: 'Inspect or Export Audit Replay', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-  demo_recorder: { title: 'Record User Demonstration', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  audit_replay: { title: 'Inspect or Export Audit Replay', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  demo_recorder: { title: 'Record User Demonstration', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   wait_for: { title: 'Wait for Page Condition', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   downloads: { title: 'Manage Agent Downloads', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   read_network_detail: { title: 'Inspect Network Request Detail', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   request_user_action: { title: 'Request Manual User Action', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   emulate: { title: 'Emulate Device & Media', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  save_as_pdf: { title: 'Save Page as PDF', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  save_as_pdf: { title: 'Save Page as PDF', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
 };
 
 for (const tool of TOOL_DEFINITIONS) {
@@ -1243,6 +1245,7 @@ async function executeMcpToolCore(
           ref: args.ref,
           coordinate: args.coordinate,
           files: [tempPath],
+          fileNames: [entry.fileName],
         },
         withSignal(),
       );
@@ -1259,6 +1262,7 @@ async function executeMcpToolCore(
           fileName: entry.fileName,
           mimeType: entry.mimeType,
           uploadId,
+          ...(cdpRes.fallbackGrant ? { fallbackGrant: cdpRes.fallbackGrant } : {}),
         },
         withSignal(),
       );
@@ -1316,6 +1320,7 @@ async function executeMcpToolCore(
             coordinate: args.coordinate,
             uploadIds: staged,
           };
+    if (cdpRes.fallbackGrant) fallbackPayload.fallbackGrant = cdpRes.fallbackGrant;
     const result = await bridgeClient.callExtension('upload_image', fallbackPayload, withSignal());
     return formatTextContent(result);
   }

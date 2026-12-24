@@ -1246,7 +1246,9 @@ test('upload_image supports CDP DOM.setFileInputFiles, needsFallback (dropzone &
   // 2. Dropzone target returns needsFallback
   prepareResult = { found: true, isFileInput: false };
   const dropRes = await runtime.dispatchCommand('upload_image', { tabId, ref: 'ref_2', files: ['/tmp/a.png'] });
-  assert.deepEqual(dropRes, { uploaded: false, needsFallback: true, reason: 'dropzone' });
+  const { fallbackGrant: dropGrant, ...dropRest } = dropRes;
+  assert.deepEqual(dropRest, { uploaded: false, needsFallback: true, reason: 'dropzone' });
+  assert.match(dropGrant, /^ufg_/, 'fallback result carries a one-time approval grant for the retry');
 
   // 3. Debugger error returns needsFallback and still clears marker
   prepareResult = { found: true, isFileInput: true };
