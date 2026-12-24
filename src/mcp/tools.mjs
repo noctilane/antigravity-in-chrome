@@ -193,6 +193,7 @@ export const TOOL_DEFINITIONS = [
             'type',
             'key',
             'scroll',
+            'scroll_to',
             'wait',
             'screenshot',
             'zoom',
@@ -224,6 +225,12 @@ export const TOOL_DEFINITIONS = [
           type: 'string',
           description: 'Optional modifier keys held during click/key (e.g., "shift", "cmd", "ctrl+alt").',
         },
+        repeat: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 100,
+          description: 'Number of times to repeat a key press when action="key" (1-100, default 1).',
+        },
         scroll_direction: {
           type: 'string',
           enum: ['up', 'down', 'left', 'right'],
@@ -240,6 +247,14 @@ export const TOOL_DEFINITIONS = [
         quality: {
           type: 'number',
           description: 'JPEG quality 10-100 for screenshot/zoom when format="jpeg" (default 78).',
+        },
+        save_to_disk: {
+          type: 'boolean',
+          description: 'If true, saves screenshot/zoom image to disk inside the project directory and returns savedPath.',
+        },
+        outputPath: {
+          type: 'string',
+          description: 'Optional destination file path (.png/.jpg/.jpeg) when save_to_disk is true.',
         },
         duration: {
           type: 'number',
@@ -332,15 +347,24 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'upload_image',
     description:
-      'Upload a local file (image, PDF, CSV, etc.) into a file input or drag-and-drop zone on the page.',
+      'Upload one or more local files (image, PDF, CSV, etc.) or a cached screenshot (by imageId) into a file input or drag-and-drop zone on the page.',
     inputSchema: {
       type: 'object',
-      required: ['tabId', 'filePath'],
+      required: ['tabId'],
       properties: {
         tabId: { type: 'number', description: 'Target Chrome tabId.' },
         filePath: {
           type: 'string',
-          description: 'Path to the local file to upload. Must be inside the project (workspace) directory.',
+          description: 'Path to a single local file to upload. Must be inside the project (workspace) directory.',
+        },
+        paths: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Paths to multiple local files to upload. Every path must be inside the project (workspace) directory.',
+        },
+        imageId: {
+          type: 'string',
+          description: 'Cached screenshot imageId returned by computer(screenshot/zoom) to re-upload.',
         },
         ref: { type: 'string', description: 'Target <input type="file"> or dropzone ref ID.' },
         coordinate: {
@@ -390,6 +414,103 @@ export const TOOL_DEFINITIONS = [
         name: {
           type: 'string',
           description: 'Optional shortcut name filter to retrieve a specific workflow prompt.',
+        },
+      },
+    },
+  },
+  {
+    name: 'shortcuts_execute',
+    description: 'Look up and execute/retrieve a saved user workflow shortcut by name.',
+    inputSchema: {
+      type: 'object',
+      required: ['name'],
+      properties: {
+        name: {
+          type: 'string',
+          description: 'Name of the saved shortcut to execute/retrieve.',
+        },
+        tabId: {
+          type: 'number',
+          description: 'Optional target Chrome tabId associated with the shortcut.',
+        },
+      },
+    },
+  },
+  {
+    name: 'set_tab_focus',
+    description: 'Activate a managed Chrome tab and optionally bring its browser window to the foreground.',
+    inputSchema: {
+      type: 'object',
+      required: ['tabId'],
+      properties: {
+        tabId: { type: 'number', description: 'Target Chrome tabId.' },
+        focus_window: {
+          type: 'boolean',
+          description: 'If true, also focus the browser window containing the tab (default false).',
+        },
+      },
+    },
+  },
+  {
+    name: 'update_plan',
+    description: 'Update the lightweight per-session task plan state tracked by the MCP server.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Optional plan title.' },
+        steps: {
+          type: 'array',
+          description: 'Plan steps as strings or { id, title, status } objects.',
+          items: {
+            oneOf: [
+              { type: 'string' },
+              {
+                type: 'object',
+                required: ['title'],
+                properties: {
+                  id: { type: 'string' },
+                  title: { type: 'string' },
+                  status: {
+                    type: 'string',
+                    enum: ['pending', 'in_progress', 'completed', 'blocked', 'skipped'],
+                  },
+                },
+              },
+            ],
+          },
+        },
+        currentStep: {
+          oneOf: [{ type: 'string' }, { type: 'number' }, { type: 'null' }],
+          description: 'Optional current step ID, title, or index.',
+        },
+        notes: { type: 'string', description: 'Optional progress or context notes.' },
+      },
+    },
+  },
+  {
+    name: 'debug_timings',
+    description: 'Read recent extension command timings, activity log entries, and runtime/CDP status.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: { type: 'number', description: 'Optional Chrome tabId filter.' },
+        limit: { type: 'number', description: 'Maximum timing entries to return.' },
+      },
+    },
+  },
+  {
+    name: 'switch_browser',
+    description: 'List connected browser instances or switch the active browser routed by the BridgeHub.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        browserId: {
+          type: 'string',
+          description: 'Target browserId to make active. Omit or set list_only=true to list connected browsers.',
+        },
+        list_only: {
+          type: 'boolean',
+          description: 'If true, return the list of connected browsers without switching.',
         },
       },
     },
@@ -448,7 +569,27 @@ function formatMonitorResult(name, body) {
   return lines.join('\n');
 }
 
-export async function executeMcpTool(bridgeClient, name, args = {}, { getClientRoots } = {}) {
+async function uploadBufferChunked(bridgeClient, buffer) {
+  const base64Data = buffer.toString('base64');
+  const uploadId = `up_${crypto.randomUUID()}`;
+  const total = Math.max(1, Math.ceil(base64Data.length / UPLOAD_CHUNK_CHARS));
+  for (let index = 0; index < total; index++) {
+    await bridgeClient.callExtension('upload_chunk', {
+      uploadId,
+      index,
+      total,
+      data: base64Data.slice(index * UPLOAD_CHUNK_CHARS, (index + 1) * UPLOAD_CHUNK_CHARS),
+    });
+  }
+  return uploadId;
+}
+
+export async function executeMcpTool(
+  bridgeClient,
+  name,
+  args = {},
+  { getClientRoots, imageCache, planState } = {},
+) {
   if (name === 'navigate' && !['back', 'forward', 'reload'].includes(args.url)) {
     if (isRestrictedUrl(args.url)) {
       throw new Error(`Navigation to restricted URL is blocked: ${args.url}`);
@@ -458,6 +599,22 @@ export async function executeMcpTool(bridgeClient, name, args = {}, { getClientR
     throw new Error(`Opening restricted URL is blocked: ${args.url}`);
   }
 
+  if (name === 'update_plan') {
+    if (!planState) {
+      throw new Error('Plan state is not available');
+    }
+    return formatTextContent(planState.update(args));
+  }
+
+  if (name === 'switch_browser') {
+    if (args.list_only || !args.browserId) {
+      const browsers = await bridgeClient.listBrowsers();
+      return formatTextContent({ browsers });
+    }
+    const result = await bridgeClient.switchBrowser(args.browserId);
+    return formatTextContent(result);
+  }
+
   if (name === 'computer' && args.action === 'wait') {
     const secs = Math.min(30, Math.max(0, Number(args.duration ?? 1)));
     await new Promise((resolve) => setTimeout(resolve, secs * 1000));
@@ -465,30 +622,92 @@ export async function executeMcpTool(bridgeClient, name, args = {}, { getClientR
   }
 
   if (name === 'upload_image') {
-    const roots = await resolveUploadRoots({ getClientRoots });
-    const resolved = assertFileInsideRoots(args.filePath, roots);
-    const fileBuf = readFileNoFollow(resolved);
-    const ext = path.extname(resolved).toLowerCase();
-    const mimeType = MIME_BY_EXT[ext] || 'application/octet-stream';
-    const base64Data = fileBuf.toString('base64');
-    const uploadId = `up_${crypto.randomUUID()}`;
-    const total = Math.max(1, Math.ceil(base64Data.length / UPLOAD_CHUNK_CHARS));
-    for (let index = 0; index < total; index++) {
-      await bridgeClient.callExtension('upload_chunk', {
-        uploadId,
-        index,
-        total,
-        data: base64Data.slice(index * UPLOAD_CHUNK_CHARS, (index + 1) * UPLOAD_CHUNK_CHARS),
-      });
+    const hasFilePath = args.filePath !== undefined;
+    const hasPaths = args.paths !== undefined;
+    const hasImageId = args.imageId !== undefined;
+    const sourceCount = [hasFilePath, hasPaths, hasImageId].filter(Boolean).length;
+    if (sourceCount !== 1) {
+      throw new Error('Provide exactly one of filePath, paths, or imageId');
     }
-    const result = await bridgeClient.callExtension('upload_image', {
+
+    if (hasImageId) {
+      if (!imageCache) {
+        throw new Error('Image cache is not available');
+      }
+      const entry = imageCache.get(args.imageId);
+      if (!entry) {
+        throw new Error(`Screenshot imageId not found or expired: ${args.imageId}`);
+      }
+      const tempPath = imageCache.materializeTempFile(args.imageId);
+      const cdpRes = await bridgeClient.callExtension('upload_image', {
+        tabId: args.tabId,
+        ref: args.ref,
+        coordinate: args.coordinate,
+        files: [tempPath],
+      });
+      if (!(cdpRes?.uploaded === false && cdpRes?.needsFallback === true)) {
+        return formatTextContent(cdpRes);
+      }
+      const uploadId = await uploadBufferChunked(bridgeClient, entry.buffer);
+      const fallbackRes = await bridgeClient.callExtension('upload_image', {
+        tabId: args.tabId,
+        ref: args.ref,
+        coordinate: args.coordinate,
+        fileName: entry.fileName,
+        mimeType: entry.mimeType,
+        uploadId,
+      });
+      return formatTextContent(fallbackRes);
+    }
+
+    const rawPaths = hasPaths ? args.paths : [args.filePath];
+    if (!Array.isArray(rawPaths) || rawPaths.length === 0) {
+      throw new Error('paths must be a non-empty array of file paths');
+    }
+    const roots = await resolveUploadRoots({ getClientRoots });
+    // Validate every path atomically before dispatching any RPC.
+    const resolvedPaths = rawPaths.map((p) => assertFileInsideRoots(p, roots));
+
+    const cdpRes = await bridgeClient.callExtension('upload_image', {
       tabId: args.tabId,
       ref: args.ref,
       coordinate: args.coordinate,
-      fileName: path.basename(resolved),
-      mimeType,
-      uploadId,
+      files: resolvedPaths,
     });
+    if (!(cdpRes?.uploaded === false && cdpRes?.needsFallback === true)) {
+      return formatTextContent(cdpRes);
+    }
+
+    const staged = [];
+    for (const resolved of resolvedPaths) {
+      const fileBuf = readFileNoFollow(resolved);
+      const ext = path.extname(resolved).toLowerCase();
+      const mimeType = MIME_BY_EXT[ext] || 'application/octet-stream';
+      const uploadId = await uploadBufferChunked(bridgeClient, fileBuf);
+      staged.push({
+        uploadId,
+        fileName: path.basename(resolved),
+        mimeType,
+      });
+    }
+
+    const fallbackPayload =
+      staged.length === 1
+        ? {
+            tabId: args.tabId,
+            ref: args.ref,
+            coordinate: args.coordinate,
+            fileName: staged[0].fileName,
+            mimeType: staged[0].mimeType,
+            uploadId: staged[0].uploadId,
+          }
+        : {
+            tabId: args.tabId,
+            ref: args.ref,
+            coordinate: args.coordinate,
+            uploadIds: staged,
+          };
+    const result = await bridgeClient.callExtension('upload_image', fallbackPayload);
     return formatTextContent(result);
   }
 
@@ -544,16 +763,39 @@ export async function executeMcpTool(bridgeClient, name, args = {}, { getClientR
   const result = await bridgeClient.callExtension(name, effectiveArgs);
 
   if (name === 'computer' && (args.action === 'screenshot' || args.action === 'zoom') && result?.base64Data) {
+    const mimeType = result.mimeType || 'image/png';
+    const imageBuf = Buffer.from(result.base64Data, 'base64');
+    const imageId = (imageCache ? imageCache.set(imageBuf, { mimeType }) : null) ?? undefined;
+
+    let savedPath;
+    if (args.save_to_disk) {
+      const roots = await resolveUploadRoots({ getClientRoots });
+      const ext = mimeType === 'image/jpeg' ? '.jpg' : '.png';
+      if (!args.outputPath && roots.length === 0) {
+        throw new Error(
+          'save_to_disk is disabled: no project directory is known. Open a workspace in the MCP client or set AGY_CHROME_UPLOAD_ROOTS.',
+        );
+      }
+      const targetPath = args.outputPath || path.join(roots[0], `screenshot-${imageId || Date.now()}${ext}`);
+      savedPath = assertWritablePathInsideRoots(targetPath, roots, {
+        extensions: ['.png', '.jpg', '.jpeg'],
+        label: 'computer save_to_disk',
+      });
+      writeFileNoFollow(savedPath, imageBuf);
+    }
+
     const content = [
       {
         type: 'image',
         data: result.base64Data,
-        mimeType: result.mimeType || 'image/png',
+        mimeType,
       },
       {
         type: 'text',
         text: JSON.stringify({
           tabId: args.tabId,
+          imageId,
+          savedPath,
           viewportWidth: result.viewportWidth,
           viewportHeight: result.viewportHeight,
           region: result.region,

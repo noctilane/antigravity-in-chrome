@@ -24,6 +24,9 @@ export const READ_ONLY_TOOLS = new Set([
   'read_console_messages',
   'read_network_requests',
   'shortcuts_list',
+  'debug_timings',
+  'update_plan',
+  'switch_browser',
 ]);
 
 const READ_ONLY_COMPUTER_ACTIONS = new Set(['screenshot', 'zoom', 'wait']);
@@ -47,6 +50,7 @@ const BLOCKED_SCHEMES = [
   'edge:',
   'brave:',
   'vivaldi:',
+  'opera:',
   'view-source:',
   'javascript:',
 ];

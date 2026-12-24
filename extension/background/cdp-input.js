@@ -41,6 +41,49 @@ const KEY_ALIASES = {
   pagedown: 'PageDown',
 };
 
+// US QWERTY mapping for printable ASCII (0x20..0x7E) so typeText and describeKey
+// emit realistic code, windowsVirtualKeyCode, and Shift modifier values.
+const US_ASCII_KEY_MAP = (() => {
+  const map = { ' ': { code: 'Space', keyCode: 32, shift: false } };
+  for (let i = 0; i < 10; i++) {
+    map[String(i)] = { code: `Digit${i}`, keyCode: 48 + i, shift: false };
+  }
+  for (let i = 0; i < 26; i++) {
+    const lower = String.fromCharCode(97 + i);
+    const upper = String.fromCharCode(65 + i);
+    map[lower] = { code: `Key${upper}`, keyCode: 65 + i, shift: false };
+    map[upper] = { code: `Key${upper}`, keyCode: 65 + i, shift: true };
+  }
+  const pairs = [
+    ['`', '~', 'Backquote', 192],
+    ['1', '!', 'Digit1', 49],
+    ['2', '@', 'Digit2', 50],
+    ['3', '#', 'Digit3', 51],
+    ['4', '$', 'Digit4', 52],
+    ['5', '%', 'Digit5', 53],
+    ['6', '^', 'Digit6', 54],
+    ['7', '&', 'Digit7', 55],
+    ['8', '*', 'Digit8', 56],
+    ['9', '(', 'Digit9', 57],
+    ['0', ')', 'Digit0', 48],
+    ['-', '_', 'Minus', 189],
+    ['=', '+', 'Equal', 187],
+    ['[', '{', 'BracketLeft', 219],
+    [']', '}', 'BracketRight', 221],
+    ['\\', '|', 'Backslash', 220],
+    [';', ':', 'Semicolon', 186],
+    ["'", '"', 'Quote', 222],
+    [',', '<', 'Comma', 188],
+    ['.', '>', 'Period', 190],
+    ['/', '?', 'Slash', 191],
+  ];
+  for (const [unshifted, shifted, code, keyCode] of pairs) {
+    if (!map[unshifted]) map[unshifted] = { code, keyCode, shift: false };
+    map[shifted] = { code, keyCode, shift: true };
+  }
+  return map;
+})();
+
 // macOS ignores Cmd shortcuts sent as raw key events; CDP needs the editing command.
 const MAC_EDIT_COMMANDS = { a: 'selectAll', c: 'copy', v: 'paste', x: 'cut', z: 'undo' };
 
@@ -50,25 +93,28 @@ export function describeKey(combo, extraModifiers = '') {
   // "+" alone or a trailing "+" (e.g. "ctrl++") means the plus key itself
   const tokens = raw === '+' ? ['+'] : raw.endsWith('++') ? [...raw.slice(0, -2).split('+'), '+'] : raw.split('+');
   const keyToken = tokens.pop() || 'Enter';
-  const modifiers = parseModifierMask([...tokens, extraModifiers].filter(Boolean).join('+'));
-  const hasShift = (modifiers & 8) !== 0;
-  const hasCtrlOrMeta = (modifiers & (2 | 4)) !== 0;
+  const baseModifiers = parseModifierMask([...tokens, extraModifiers].filter(Boolean).join('+'));
 
   const special = SPECIAL_KEYS[KEY_ALIASES[keyToken.toLowerCase()] ?? keyToken];
   if (special) {
-    const event = { ...special, modifiers };
+    const hasCtrlOrMeta = (baseModifiers & (2 | 4)) !== 0;
+    const event = { ...special, modifiers: baseModifiers };
     if (hasCtrlOrMeta) delete event.text;
     return event;
   }
 
   if (keyToken.length === 1) {
     const ch = keyToken;
+    const entry = US_ASCII_KEY_MAP[ch];
+    const modifiers = entry?.shift ? baseModifiers | 8 : baseModifiers;
+    const hasShift = (modifiers & 8) !== 0;
+    const hasCtrlOrMeta = (modifiers & (2 | 4)) !== 0;
     const isLetter = /[a-z]/i.test(ch);
     const key = isLetter ? (hasShift ? ch.toUpperCase() : ch.toLowerCase()) : ch;
     const event = {
       key,
-      code: isLetter ? `Key${ch.toUpperCase()}` : /[0-9]/.test(ch) ? `Digit${ch}` : '',
-      windowsVirtualKeyCode: isLetter || /[0-9]/.test(ch) ? ch.toUpperCase().charCodeAt(0) : 0,
+      code: entry?.code ?? (isLetter ? `Key${ch.toUpperCase()}` : /[0-9]/.test(ch) ? `Digit${ch}` : ''),
+      windowsVirtualKeyCode: entry?.keyCode ?? (isLetter || /[0-9]/.test(ch) ? ch.toUpperCase().charCodeAt(0) : 0),
       modifiers,
     };
     if (!hasCtrlOrMeta) event.text = key;
@@ -80,7 +126,7 @@ export function describeKey(combo, extraModifiers = '') {
   }
 
   // Named keys CDP understands directly (F1..F12, Insert, ...)
-  return { key: keyToken, code: keyToken, windowsVirtualKeyCode: 0, modifiers };
+  return { key: keyToken, code: keyToken, windowsVirtualKeyCode: 0, modifiers: baseModifiers };
 }
 
 export function parseModifierMask(modStr = '') {
@@ -106,10 +152,21 @@ export class DialogOpenedError extends Error {
 }
 
 export class CdpInputController {
-  constructor({ chromeApi, idleDetachMs = 25_000, imageScaler, activatePaintDelayMs = 120 } = {}) {
+  constructor({
+    chromeApi,
+    idleDetachMs = 25_000,
+    imageScaler,
+    activatePaintDelayMs = 120,
+    braveMouseDelayMs = 8,
+    isBrave,
+    sleepFn,
+  } = {}) {
     this.chrome = chromeApi;
     // A tab that was just brought to the front has no composited frame yet.
     this.activatePaintDelayMs = activatePaintDelayMs;
+    this.braveMouseDelayMs = braveMouseDelayMs;
+    this._isBrave = typeof isBrave === 'boolean' ? isBrave : null;
+    this._sleep = sleepFn ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.imageScaler =
       imageScaler !== undefined
         ? imageScaler
@@ -152,6 +209,34 @@ export class CdpInputController {
     });
   }
 
+  async _detectBrave(tabId) {
+    if (this._isBrave !== null) return this._isBrave;
+    const brands = globalThis.navigator?.userAgentData?.brands;
+    if (Array.isArray(brands) && brands.some((b) => /brave/i.test(String(b?.brand || '')))) {
+      this._isBrave = true;
+      return true;
+    }
+    try {
+      const info = await this.sendCdp(tabId, 'Browser.getVersion', {});
+      const ua = String(info?.userAgent || '');
+      const product = String(info?.product || '');
+      this._isBrave = /brave/i.test(ua) || /brave/i.test(product);
+    } catch (err) {
+      if (err instanceof DialogOpenedError) {
+        return false;
+      }
+      this._isBrave = false;
+    }
+    return this._isBrave;
+  }
+
+  async _maybeBraveDelay(tabId) {
+    if (this.braveMouseDelayMs <= 0) return;
+    if (await this._detectBrave(tabId)) {
+      await this._sleep(this.braveMouseDelayMs);
+    }
+  }
+
   async _ensureAttached(tabId) {
     if (!this.chrome.debugger) throw new Error('chrome.debugger API unavailable');
     if (!this._attachedTabs.has(tabId)) {
@@ -169,6 +254,10 @@ export class CdpInputController {
           this._attachedTabs.set(tabId, null);
           // Page domain delivers javascriptDialogOpening/Closed for dialog tracking.
           await this.chrome.debugger.sendCommand({ tabId }, 'Page.enable', {}).catch(() => {});
+          // Keep background tabs believing they have focus so input/focus handlers behave normally.
+          await this.chrome.debugger
+            .sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true })
+            .catch(() => {});
         })().finally(() => this._attaching.delete(tabId));
         this._attaching.set(tabId, inFlight);
       }
@@ -314,6 +403,7 @@ export class CdpInputController {
       modifiers,
     });
     for (let c = 1; c <= clickCount; c++) {
+      await this._maybeBraveDelay(tabId);
       await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
         type: 'mousePressed',
         x,
@@ -322,6 +412,7 @@ export class CdpInputController {
         clickCount: c,
         modifiers,
       });
+      await this._maybeBraveDelay(tabId);
       await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
         type: 'mouseReleased',
         x,
@@ -341,6 +432,7 @@ export class CdpInputController {
       y,
       modifiers,
     });
+    await this._maybeBraveDelay(tabId);
     return { hovered: true, x, y };
   }
 
@@ -351,6 +443,7 @@ export class CdpInputController {
       y: startY,
       modifiers,
     });
+    await this._maybeBraveDelay(tabId);
     await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
       type: 'mousePressed',
       x: startX,
@@ -359,6 +452,7 @@ export class CdpInputController {
       clickCount: 1,
       modifiers,
     });
+    await this._maybeBraveDelay(tabId);
     await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
       type: 'mouseMoved',
       x: endX,
@@ -366,6 +460,7 @@ export class CdpInputController {
       button: 'left',
       modifiers,
     });
+    await this._maybeBraveDelay(tabId);
     await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
       type: 'mouseReleased',
       x: endX,
@@ -392,20 +487,96 @@ export class CdpInputController {
   }
 
   async typeText(tabId, text) {
-    await this.sendCdp(tabId, 'Input.insertText', { text: String(text) });
-    return { typed: String(text).length };
+    const str = String(text);
+    const chars = [...str];
+    let nonAsciiBuf = '';
+    const flushNonAscii = async () => {
+      if (!nonAsciiBuf) return;
+      const run = nonAsciiBuf;
+      nonAsciiBuf = '';
+      await this.sendCdp(tabId, 'Input.insertText', { text: run });
+    };
+
+    for (let i = 0; i < chars.length; i++) {
+      const ch = chars[i];
+      if (ch === '\r' || ch === '\n') {
+        await flushNonAscii();
+        if (ch === '\r' && chars[i + 1] === '\n') i++;
+        const enter = SPECIAL_KEYS.Enter;
+        await this.sendCdp(tabId, 'Input.dispatchKeyEvent', { ...enter, type: 'keyDown' });
+        const { text: _t, ...upEnter } = enter;
+        await this.sendCdp(tabId, 'Input.dispatchKeyEvent', { ...upEnter, type: 'keyUp' });
+        continue;
+      }
+      if (ch === '\t') {
+        await flushNonAscii();
+        const tab = SPECIAL_KEYS.Tab;
+        await this.sendCdp(tabId, 'Input.dispatchKeyEvent', { ...tab, type: 'rawKeyDown' });
+        await this.sendCdp(tabId, 'Input.dispatchKeyEvent', { ...tab, type: 'keyUp' });
+        continue;
+      }
+      const cp = ch.codePointAt(0);
+      if (cp >= 0x20 && cp <= 0x7e) {
+        await flushNonAscii();
+        const entry = US_ASCII_KEY_MAP[ch];
+        const base = {
+          key: ch,
+          code: entry?.code ?? '',
+          windowsVirtualKeyCode: entry?.keyCode ?? 0,
+          modifiers: entry?.shift ? 8 : 0,
+        };
+        await this.sendCdp(tabId, 'Input.dispatchKeyEvent', { ...base, text: ch, type: 'keyDown' });
+        await this.sendCdp(tabId, 'Input.dispatchKeyEvent', { ...base, type: 'keyUp' });
+      } else {
+        nonAsciiBuf += ch;
+      }
+    }
+    await flushNonAscii();
+    return { typed: str.length };
   }
 
   /** Presses one combo ("cmd+a") or a space-separated sequence ("Tab Tab Enter"). */
-  async pressKey(tabId, combo, extraModifiers = '') {
+  async pressKey(tabId, combo, extraModifiers = '', repeat = 1) {
+    const count = Math.min(100, Math.max(1, Math.floor(Number(repeat) || 1)));
     const combos = String(combo).trim().split(/\s+/).filter(Boolean);
-    for (const c of combos.length ? combos : ['Enter']) {
-      const event = describeKey(c, extraModifiers);
-      await this.sendCdp(tabId, 'Input.dispatchKeyEvent', { ...event, type: event.text ? 'keyDown' : 'rawKeyDown' });
-      const { text: _text, commands: _commands, ...upEvent } = event;
-      await this.sendCdp(tabId, 'Input.dispatchKeyEvent', { ...upEvent, type: 'keyUp' });
+    const seq = combos.length ? combos : ['Enter'];
+    for (let i = 0; i < count; i++) {
+      for (const c of seq) {
+        const event = describeKey(c, extraModifiers);
+        await this.sendCdp(tabId, 'Input.dispatchKeyEvent', { ...event, type: event.text ? 'keyDown' : 'rawKeyDown' });
+        const { text: _text, commands: _commands, ...upEvent } = event;
+        await this.sendCdp(tabId, 'Input.dispatchKeyEvent', { ...upEvent, type: 'keyUp' });
+      }
     }
-    return { pressed: combo };
+    return count > 1 ? { pressed: combo, repeat: count } : { pressed: combo };
+  }
+
+  /** Sets files on a `<input type="file">` element directly via CDP DOM.setFileInputFiles. */
+  async setFileInputFiles(tabId, { selector, files }) {
+    if (!selector || typeof selector !== 'string') {
+      throw new Error('setFileInputFiles requires a selector');
+    }
+    if (!Array.isArray(files) || files.length === 0) {
+      throw new Error('setFileInputFiles requires a non-empty files array');
+    }
+    const doc = await this.sendCdp(tabId, 'DOM.getDocument', { depth: 1 });
+    const rootNodeId = doc?.root?.nodeId;
+    if (!rootNodeId) throw new Error('DOM.getDocument returned no root nodeId');
+    let found = await this.sendCdp(tabId, 'DOM.querySelector', { nodeId: rootNodeId, selector });
+    let nodeId = found?.nodeId || 0;
+    if (!nodeId) {
+      const pierced = await this.sendCdp(tabId, 'DOM.getDocument', { depth: -1, pierce: true });
+      const piercedRootId = pierced?.root?.nodeId;
+      if (piercedRootId) {
+        found = await this.sendCdp(tabId, 'DOM.querySelector', { nodeId: piercedRootId, selector });
+        nodeId = found?.nodeId || 0;
+      }
+    }
+    if (!nodeId) {
+      throw new Error(`File input not found for selector: ${selector}`);
+    }
+    await this.sendCdp(tabId, 'DOM.setFileInputFiles', { nodeId, files });
+    return { uploaded: true, mode: 'cdp-file-input', fileCount: files.length };
   }
 
   /**
@@ -417,7 +588,8 @@ export class CdpInputController {
     const useJpeg = format === 'jpeg';
     const clampedQuality = Math.min(100, Math.max(10, Math.round(Number(quality) || 78)));
     const tab = await this.chrome.tabs.get(tabId);
-    const justActivated = !tab.active;
+    const useCdpForBackground = !tab.active && Boolean(this.chrome.debugger);
+    const justActivated = !tab.active && !this.chrome.debugger;
     if (justActivated) {
       await this.chrome.tabs.update(tabId, { active: true });
     }
@@ -452,28 +624,36 @@ export class CdpInputController {
     }
 
     const captureOpts = useJpeg ? { format: 'jpeg', quality: clampedQuality } : { format: 'png' };
-    if (justActivated && this.activatePaintDelayMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, this.activatePaintDelayMs));
-    }
     let mimeType = useJpeg ? 'image/jpeg' : 'image/png';
     let base64Data;
-    try {
-      const dataUrl = await this.chrome.tabs.captureVisibleTab(tab.windowId, captureOpts);
-      mimeType = /^data:(image\/(?:png|jpeg));base64,/i.exec(dataUrl)?.[1]?.toLowerCase() || mimeType;
-      base64Data = dataUrl.replace(/^data:image\/\w+;base64,/, '');
-    } catch (captureErr) {
-      // captureVisibleTab reads back the window's on-screen surface, which fails
-      // ("image readback failed") when the window is occluded, minimized or in the
-      // background. The debugger renders the tab itself, so it still works there.
-      if (!this.chrome.debugger) throw captureErr;
-      let shot;
-      try {
-        shot = await this.sendCdp(tabId, 'Page.captureScreenshot', captureOpts);
-      } catch (cdpErr) {
-        throw new Error(`${captureErr?.message || captureErr} (debugger capture also failed: ${cdpErr?.message || cdpErr})`);
+    if (useCdpForBackground) {
+      const shot = await this.sendCdp(tabId, 'Page.captureScreenshot', captureOpts);
+      if (typeof shot?.data !== 'string' || !shot.data) {
+        throw new Error('Debugger capture returned empty screenshot');
       }
-      if (typeof shot?.data !== 'string' || !shot.data) throw captureErr;
       base64Data = shot.data;
+    } else {
+      if (justActivated && this.activatePaintDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, this.activatePaintDelayMs));
+      }
+      try {
+        const dataUrl = await this.chrome.tabs.captureVisibleTab(tab.windowId, captureOpts);
+        mimeType = /^data:(image\/(?:png|jpeg));base64,/i.exec(dataUrl)?.[1]?.toLowerCase() || mimeType;
+        base64Data = dataUrl.replace(/^data:image\/\w+;base64,/, '');
+      } catch (captureErr) {
+        // captureVisibleTab reads back the window's on-screen surface, which fails
+        // ("image readback failed") when the window is occluded, minimized or in the
+        // background. The debugger renders the tab itself, so it still works there.
+        if (!this.chrome.debugger) throw captureErr;
+        let shot;
+        try {
+          shot = await this.sendCdp(tabId, 'Page.captureScreenshot', captureOpts);
+        } catch (cdpErr) {
+          throw new Error(`${captureErr?.message || captureErr} (debugger capture also failed: ${cdpErr?.message || cdpErr})`);
+        }
+        if (typeof shot?.data !== 'string' || !shot.data) throw captureErr;
+        base64Data = shot.data;
+      }
     }
     let size = imageSize(base64Data, mimeType);
     if (size && size.width > viewportWidth * 1.01 && this.imageScaler) {

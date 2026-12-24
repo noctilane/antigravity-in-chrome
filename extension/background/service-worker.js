@@ -66,6 +66,32 @@ export function capJsResult(result, maxChars = MAX_JS_RESULT_CHARS) {
   };
 }
 
+function baseName(filePath) {
+  return String(filePath || '').split(/[\\/]/).pop() || String(filePath || '');
+}
+
+function detectBrowserName() {
+  const brands = globalThis.navigator?.userAgentData?.brands;
+  if (Array.isArray(brands)) {
+    for (const b of brands) {
+      const name = String(b?.brand || '');
+      if (/brave/i.test(name)) return 'Brave';
+      if (/edg/i.test(name)) return 'Edge';
+      if (/vivaldi/i.test(name)) return 'Vivaldi';
+      if (/opera|opr/i.test(name)) return 'Opera';
+      if (/google chrome/i.test(name)) return 'Chrome';
+      if (/chromium/i.test(name)) return 'Chromium';
+    }
+  }
+  const ua = String(globalThis.navigator?.userAgent || '');
+  if (/edg\//i.test(ua)) return 'Edge';
+  if (/opr\//i.test(ua)) return 'Opera';
+  if (/vivaldi/i.test(ua)) return 'Vivaldi';
+  if (/brave/i.test(ua)) return 'Brave';
+  if (/chrome\//i.test(ua)) return 'Chrome';
+  return 'Unknown';
+}
+
 const TIMED_OUT = Symbol('timed-out');
 const POINTER_ACTIONS = new Set(['left_click', 'right_click', 'middle_click', 'double_click', 'triple_click', 'hover']);
 
@@ -113,6 +139,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
   }
   let shortcuts = [];
   let wsPort = DEFAULT_WS_PORT;
+  let browserId = null;
   let nativePort = null;
   let wsSocket = null;
   let wsAuthenticated = false;
@@ -399,15 +426,20 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
   }
 
   async function performComputerInput(params) {
-    const { tabId, action, ref, coordinate, start_coordinate, text, modifiers, scroll_direction, scroll_amount } = params;
+    const { tabId, action, ref, coordinate, start_coordinate, text, modifiers, scroll_direction, scroll_amount, repeat } = params;
 
     let x = coordinate?.[0];
     let y = coordinate?.[1];
+    let located = null;
+    let warnings = [];
     if (ref) {
-      const located = await callAgent(tabId, 'locatePoint', { ref, coordinate });
+      located = await callAgent(tabId, 'locatePoint', { ref, coordinate });
       if (located) {
         x = located.x;
         y = located.y;
+        if (Array.isArray(located.warnings) && located.warnings.length > 0) {
+          warnings = located.warnings;
+        }
       }
     } else if ((x === undefined || y === undefined) && POINTER_ACTIONS.has(action)) {
       throw new Error(`computer action "${action}" needs a ref or a coordinate`);
@@ -420,33 +452,61 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       }
     }
 
+    if (action === 'scroll_to') {
+      if (!ref) throw new Error('computer action "scroll_to" needs a ref');
+      if (located && located.found === false) {
+        throw new Error(`Element "${ref}" not found for scroll_to`);
+      }
+      return { scrolled: true, ref, x: located?.x, y: located?.y, rect: located?.rect };
+    }
+
     if (action === 'left_click_drag' && (!Array.isArray(start_coordinate) || !Array.isArray(coordinate))) {
       throw new Error('start_coordinate and coordinate are required for left_click_drag');
     }
 
+    const hitCoords =
+      action === 'left_click_drag' && Array.isArray(start_coordinate)
+        ? start_coordinate
+        : !ref && POINTER_ACTIONS.has(action) && x !== undefined && y !== undefined
+          ? [x, y]
+          : null;
+    if (hitCoords && !cdpInput.getDialog(tabId)) {
+      try {
+        const hit = await callAgent(tabId, 'hitTestPoint', { x: hitCoords[0], y: hitCoords[1] });
+        if (Array.isArray(hit?.warnings) && hit.warnings.length > 0) {
+          warnings = hit.warnings;
+        }
+      } catch {
+        // Best effort: unscriptable tabs (e.g. PDF viewer) must still receive raw CDP input.
+      }
+    }
+
+    const withWarnings = (res) => (warnings.length > 0 && res && typeof res === 'object' ? { ...res, warnings } : res);
     const modMask = parseModifierMask(modifiers);
 
     try {
-      if (action === 'left_click') return await cdpInput.mouseClick(tabId, { x, y, button: 'left', clickCount: 1, modifiers: modMask });
-      if (action === 'right_click') return await cdpInput.mouseClick(tabId, { x, y, button: 'right', clickCount: 1, modifiers: modMask });
-      if (action === 'middle_click') return await cdpInput.mouseClick(tabId, { x, y, button: 'middle', clickCount: 1, modifiers: modMask });
-      if (action === 'double_click') return await cdpInput.mouseClick(tabId, { x, y, button: 'left', clickCount: 2, modifiers: modMask });
-      if (action === 'triple_click') return await cdpInput.mouseClick(tabId, { x, y, button: 'left', clickCount: 3, modifiers: modMask });
-      if (action === 'hover') return await cdpInput.mouseHover(tabId, { x, y, modifiers: modMask });
+      if (action === 'left_click') return withWarnings(await cdpInput.mouseClick(tabId, { x, y, button: 'left', clickCount: 1, modifiers: modMask }));
+      if (action === 'right_click') return withWarnings(await cdpInput.mouseClick(tabId, { x, y, button: 'right', clickCount: 1, modifiers: modMask }));
+      if (action === 'middle_click') return withWarnings(await cdpInput.mouseClick(tabId, { x, y, button: 'middle', clickCount: 1, modifiers: modMask }));
+      if (action === 'double_click') return withWarnings(await cdpInput.mouseClick(tabId, { x, y, button: 'left', clickCount: 2, modifiers: modMask }));
+      if (action === 'triple_click') return withWarnings(await cdpInput.mouseClick(tabId, { x, y, button: 'left', clickCount: 3, modifiers: modMask }));
+      if (action === 'hover') return withWarnings(await cdpInput.mouseHover(tabId, { x, y, modifiers: modMask }));
       if (action === 'left_click_drag') {
-        return await cdpInput.mouseDrag(tabId, {
-          startX: start_coordinate[0],
-          startY: start_coordinate[1],
-          endX: coordinate[0],
-          endY: coordinate[1],
-          modifiers: modMask,
-        });
+        return withWarnings(
+          await cdpInput.mouseDrag(tabId, {
+            startX: start_coordinate[0],
+            startY: start_coordinate[1],
+            endX: coordinate[0],
+            endY: coordinate[1],
+            modifiers: modMask,
+          }),
+        );
       }
       if (action === 'scroll') {
         return await cdpInput.scroll(tabId, { x, y, direction: scroll_direction, amount: scroll_amount });
       }
       if (action === 'type') return await cdpInput.typeText(tabId, text || '');
-      if (action === 'key') return await cdpInput.pressKey(tabId, text || 'Enter', modifiers);
+      if (action === 'key') return await cdpInput.pressKey(tabId, text || 'Enter', modifiers, repeat);
     } catch (err) {
       if (err instanceof DialogOpenedError) {
         return {
@@ -528,6 +588,9 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         case 'resize_window':
           result = await tabManager.resizeWindow(params);
           break;
+        case 'set_tab_focus':
+          result = await tabManager.setTabFocus(params);
+          break;
         case 'read_page':
           result = await callAgent(params.tabId, 'readPage', params);
           break;
@@ -598,6 +661,65 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           result = await readMonitored('network', params);
           break;
         case 'upload_image': {
+          if (Array.isArray(params.files) && params.files.every((f) => typeof f === 'string')) {
+            const marker = `agy_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+            const target = await callAgent(params.tabId, 'prepareFileTarget', {
+              ref: params.ref,
+              coordinate: params.coordinate,
+              marker,
+            });
+            if (!target?.found || !target.isFileInput) {
+              result = {
+                uploaded: false,
+                needsFallback: true,
+                reason: target?.found ? 'dropzone' : 'not-found',
+              };
+              break;
+            }
+            try {
+              await cdpInput.setFileInputFiles(params.tabId, {
+                selector: target.selector,
+                files: params.files,
+              });
+              result = {
+                uploaded: true,
+                mode: 'cdp-file-input',
+                fileCount: params.files.length,
+                fileNames: params.files.map(baseName),
+              };
+              await maybeRecordGifFrame(params.tabId);
+            } catch (err) {
+              if (err instanceof DialogOpenedError) throw err;
+              result = {
+                uploaded: false,
+                needsFallback: true,
+                reason: err?.message || String(err),
+              };
+            } finally {
+              await callAgent(params.tabId, 'clearFileTarget', { marker }).catch(() => {});
+            }
+            break;
+          }
+          if (Array.isArray(params.uploadIds)) {
+            const { uploadIds, fileNames, mimeTypes, ...rest } = params;
+            const resolvedFiles = uploadIds.map((entry, idx) => {
+              if (entry && typeof entry === 'object') {
+                return {
+                  fileName: entry.fileName || fileNames?.[idx] || `file_${idx + 1}`,
+                  mimeType: entry.mimeType || mimeTypes?.[idx] || 'application/octet-stream',
+                  base64Data: takeUpload(entry.uploadId),
+                };
+              }
+              return {
+                fileName: fileNames?.[idx] || `file_${idx + 1}`,
+                mimeType: mimeTypes?.[idx] || 'application/octet-stream',
+                base64Data: takeUpload(entry),
+              };
+            });
+            result = await callAgent(params.tabId, 'uploadFile', { ...rest, files: resolvedFiles });
+            await maybeRecordGifFrame(params.tabId);
+            break;
+          }
           const { uploadId, ...rest } = params;
           const payload = uploadId ? { ...rest, base64Data: takeUpload(uploadId) } : rest;
           result = await callAgent(params.tabId, 'uploadFile', payload);
@@ -640,6 +762,44 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           result = { count: list.length, shortcuts: list };
           break;
         }
+        case 'shortcuts_execute': {
+          const rawName = String(params.name ?? '').trim();
+          if (!rawName) throw new Error('shortcuts_execute requires a shortcut name');
+          const needle = rawName.toLowerCase();
+          const match =
+            shortcuts.find((s) => String(s?.name ?? '').toLowerCase() === needle) ||
+            shortcuts.find((s) => String(s?.name ?? '').toLowerCase().includes(needle));
+          if (!match) {
+            throw new Error(`Shortcut "${rawName}" not found`);
+          }
+          result = { found: true, name: match.name, prompt: match.prompt };
+          break;
+        }
+        case 'debug_timings': {
+          const filterTabId = params.tabId;
+          const limit = Math.min(50, Math.max(1, Math.floor(Number(params.limit) || 50)));
+          const filtered =
+            filterTabId !== undefined && filterTabId !== null
+              ? activityLog.filter((e) => e.tabId === filterTabId)
+              : activityLog;
+          result = {
+            timings: filtered.slice(0, limit),
+            runtime: {
+              connectionStatus,
+              wsPort,
+              pairingConfigured: Boolean(pairingKey),
+              stoppedByUser,
+              permissionMode: permissions.mode,
+              attachedTabs: cdpInput._attachedTabs.size,
+              pinnedTabs: cdpInput._pinnedTabs.size,
+              uploadsCount: uploads.size,
+              gifSessionsCount: gifSessions.size,
+              activityCount: activityLog.length,
+              isBrave: cdpInput._isBrave,
+            },
+          };
+          break;
+        }
         default:
           throw new Error(`Unsupported command: ${method}`);
       }
@@ -647,8 +807,14 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       logActivity({ method, tabId: params.tabId ?? null, status: 'ok', durationMs: Date.now() - started });
       return result;
     } catch (err) {
-      if (method === 'upload_image' && params?.uploadId) {
-        uploads.delete(params.uploadId);
+      if (method === 'upload_image') {
+        if (params?.uploadId) uploads.delete(params.uploadId);
+        if (Array.isArray(params?.uploadIds)) {
+          for (const entry of params.uploadIds) {
+            const id = entry && typeof entry === 'object' ? entry.uploadId : entry;
+            if (id) uploads.delete(id);
+          }
+        }
       }
       logActivity({
         method,
@@ -763,7 +929,15 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
             }, delayMs);
           }
         });
-        port.postMessage({ type: 'hello', meta: { extensionVersion: '0.2.0', transport: 'native' } });
+        port.postMessage({
+          type: 'hello',
+          meta: {
+            extensionVersion: '0.2.0',
+            transport: 'native',
+            ...(browserId ? { browserId } : {}),
+            browserName: detectBrowserName(),
+          },
+        });
         return;
       } catch {
         nativePort = null;
@@ -819,7 +993,17 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           authenticated = true;
           wsAuthenticated = true;
           connectionStatus = 'connected-ws';
-          ws.send(JSON.stringify({ type: 'hello', meta: { extensionVersion: '0.2.0', transport: 'ws' } }));
+          ws.send(
+            JSON.stringify({
+              type: 'hello',
+              meta: {
+                extensionVersion: '0.2.0',
+                transport: 'ws',
+                ...(browserId ? { browserId } : {}),
+                browserName: detectBrowserName(),
+              },
+            }),
+          );
           broadcastState();
           return;
         }
@@ -889,10 +1073,16 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     await permissions.load();
     const latch = (await latchStorage?.get?.(['stoppedByUser'])) || {};
     if (latch.stoppedByUser === true) stoppedByUser = true;
-    const stored = (await storage?.get?.(['wsPort', 'shortcuts', 'pairingKey'])) || {};
+    const stored = (await storage?.get?.(['wsPort', 'shortcuts', 'pairingKey', 'browserId'])) || {};
     if (stored.wsPort) wsPort = Number(stored.wsPort);
     if (isValidPairingKey(stored.pairingKey)) pairingKey = stored.pairingKey;
     if (Array.isArray(stored.shortcuts)) shortcuts = stored.shortcuts;
+    if (typeof stored.browserId === 'string' && stored.browserId) {
+      browserId = stored.browserId;
+    } else {
+      browserId = `br_${globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`}`;
+      await storage?.set?.({ browserId });
+    }
 
     // Tab dragged out of the Antigravity group by the user -> release the debugger.
     chrome.tabs?.onUpdated?.addListener?.((tabId, changeInfo) => {

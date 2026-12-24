@@ -47,7 +47,7 @@ async function startHub(extra = {}) {
     stateFilePath: path.join(tmpDir, 'bridge.json'),
     pairingKey: PAIRING_KEY,
     authTimeoutMs: 300,
-    unref: true,
+    unref: false,
     ...extra,
   });
   await hub.start();
@@ -127,7 +127,7 @@ test('Linux IPC socket lives in a private directory, never shared /tmp when avoi
   assert.equal(getDefaultIpcSocketPath(base, { platform: 'linux', env: {} }), `${base}/hub.sock`);
   const longBase = `/home/${'x'.repeat(120)}`;
   assert.match(getDefaultIpcSocketPath(longBase, { platform: 'linux', env: {} }), /agy-chrome-.*\.sock$/);
-  assert.equal(getDefaultIpcSocketPath(base, { platform: 'win32', env: {} }), null);
+  assert.equal(getDefaultIpcSocketPath(base, { platform: 'win32', env: {} }), '\\\\.\\pipe\\antigravity-in-chrome-user');
 });
 
 test('BridgeHub caps concurrent unauthenticated handshakes', { skip: SKIP_TCP }, async () => {
@@ -142,7 +142,9 @@ test('BridgeHub caps concurrent unauthenticated handshakes', { skip: SKIP_TCP },
     assert.equal(hub._pendingAuthConns.size, 2);
     a.close();
     b.close();
+    await Promise.all([waitClose(a), waitClose(b)]);
   } finally {
+    await new Promise((resolve) => setTimeout(resolve, 35));
     await hub.close();
   }
   assert.equal(hub._pendingAuthConns.size, 0);
@@ -230,7 +232,12 @@ test('BridgeHub only routes commands to an extension that proves the pairing key
 test('BridgeClient never resends a command after a timeout, only when the hub is unreachable', async () => {
   const { BridgeClient } = await import('../src/bridge/client.mjs');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-retry-'));
-  const client = new BridgeClient({ stateFilePath: path.join(tmp, 'bridge.json'), ipcSocketPath: null, listenTcp: false });
+  const client = new BridgeClient({
+    stateFilePath: path.join(tmp, 'bridge.json'),
+    ipcSocketPath: null,
+    listenTcp: false,
+    waitForExtensionMs: 0,
+  });
   client.ensureHub = async () => {
     client._remoteState = client._remoteState ?? { host: '127.0.0.1', port: 1, token: 't' };
     return { mode: 'remote', state: client._remoteState };
@@ -245,6 +252,12 @@ test('BridgeClient never resends a command after a timeout, only when the hub is
     sock.setKeepAlive = () => {};
     return sock; // never answers -> request times out
   };
-  await assert.rejects(client.callExtension('computer', { action: 'left_click' }, { timeoutMs: 1 }), /timed out/);
-  assert.equal(sends, 1);
+  // client.mjs unrefs its HTTP timeout timer, so keep the event loop alive until it fires.
+  const keepAlive = setTimeout(() => {}, 10_000);
+  try {
+    await assert.rejects(client.callExtension('computer', { action: 'left_click' }, { timeoutMs: 1 }), /timed out/);
+    assert.equal(sends, 1);
+  } finally {
+    clearTimeout(keepAlive);
+  }
 });

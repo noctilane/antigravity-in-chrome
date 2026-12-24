@@ -150,6 +150,17 @@ export class TabGroupManager {
     return { tabId, windowId: tab.windowId, width, height };
   }
 
+  async setTabFocus({ tabId, focus_window = false }) {
+    const tab = await this.ensureManagedTab(tabId);
+    await this.chrome.tabs.update(tabId, { active: true });
+    let windowFocused = false;
+    if (focus_window && this.chrome.windows?.update) {
+      await this.chrome.windows.update(tab.windowId, { focused: true });
+      windowFocused = true;
+    }
+    return { tabId, active: true, windowFocused };
+  }
+
   /**
    * Checks document.readyState via chrome.scripting when available so slow third-party
    * trackers/ads do not block navigation for 15-20s after the DOM is already usable.

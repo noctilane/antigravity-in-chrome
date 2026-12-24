@@ -114,13 +114,17 @@ export function writeFileNoFollow(realPath, data) {
  * (checked against the nearest existing ancestor's real path, before any mkdir), and must
  * not be an existing symlink or non-regular file. Returns the absolute path to write.
  */
-export function assertWritablePathInsideRoots(outputPath, roots, { extensions = ['.gif'] } = {}) {
+export function assertWritablePathInsideRoots(
+  outputPath,
+  roots,
+  { extensions = ['.gif'], label = 'gif_creator export' } = {},
+) {
   if (typeof outputPath !== 'string' || outputPath.trim() === '') {
     throw new Error('outputPath is required');
   }
   if (roots.length === 0) {
     throw new Error(
-      'gif_creator export is disabled: no project directory is known. Open a workspace in the MCP client or set AGY_CHROME_UPLOAD_ROOTS.',
+      `${label} is disabled: no project directory is known. Open a workspace in the MCP client or set AGY_CHROME_UPLOAD_ROOTS.`,
     );
   }
   const target = path.resolve(outputPath);
@@ -141,7 +145,7 @@ export function assertWritablePathInsideRoots(outputPath, roots, { extensions = 
   const realTarget = path.join(realAncestor, ...missing, path.basename(target));
   const realRoots = roots.map(realpathOrNull).filter(Boolean);
   if (!realRoots.some((root) => isInside(root, realTarget))) {
-    throw new Error(`gif_creator export only writes inside the project directory (${roots.join(', ')})`);
+    throw new Error(`${label} only writes inside the project directory (${roots.join(', ')})`);
   }
 
   try {

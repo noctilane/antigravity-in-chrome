@@ -70,6 +70,54 @@ function runLauncherCommand(command, args, { spawnImpl = spawn } = {}) {
   });
 }
 
+const WIN32_BROWSER_REL_PATHS = [
+  ['Google', 'Chrome', 'Application', 'chrome.exe'],
+  ['Microsoft', 'Edge', 'Application', 'msedge.exe'],
+  ['BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'],
+  ['Vivaldi', 'Application', 'vivaldi.exe'],
+  ['Programs', 'Opera', 'opera.exe'],
+  ['Opera', 'opera.exe'],
+];
+
+export function getBrowserCandidates({ platform = process.platform, env = process.env } = {}) {
+  if (platform === 'darwin') {
+    return [
+      'Google Chrome',
+      'Google Chrome Canary',
+      'Chromium',
+      'Microsoft Edge',
+      'Brave Browser',
+      'Vivaldi',
+      'Opera',
+    ];
+  }
+
+  if (platform === 'win32') {
+    const roots = [env.PROGRAMFILES, env['PROGRAMFILES(X86)'], env.LOCALAPPDATA].filter(Boolean);
+    const candidates = [];
+    for (const relParts of WIN32_BROWSER_REL_PATHS) {
+      for (const root of roots) {
+        candidates.push(path.win32.join(root, ...relParts));
+      }
+    }
+    return candidates;
+  }
+
+  return [
+    'google-chrome',
+    'google-chrome-stable',
+    'chromium',
+    'chromium-browser',
+    'microsoft-edge',
+    'microsoft-edge-stable',
+    'brave-browser',
+    'brave-browser-stable',
+    'vivaldi',
+    'vivaldi-stable',
+    'opera',
+  ];
+}
+
 export async function launchChromeBrowser({
   platform = process.platform,
   env = process.env,
@@ -81,10 +129,11 @@ export async function launchChromeBrowser({
     return spawnDetached(customBinary, [], { spawnImpl, windowsHide: platform === 'win32' });
   }
 
+  const candidates = getBrowserCandidates({ platform, env });
+
   if (platform === 'darwin') {
-    const apps = ['Google Chrome', 'Google Chrome Canary', 'Chromium'];
     let lastErr;
-    for (const appName of apps) {
+    for (const appName of candidates) {
       try {
         return await runLauncherCommand('open', ['-a', appName], { spawnImpl });
       } catch (err) {
@@ -95,8 +144,6 @@ export async function launchChromeBrowser({
   }
 
   if (platform === 'win32') {
-    const roots = [env.PROGRAMFILES, env['PROGRAMFILES(X86)'], env.LOCALAPPDATA].filter(Boolean);
-    const candidates = roots.map((r) => path.join(r, 'Google', 'Chrome', 'Application', 'chrome.exe'));
     for (const exe of candidates) {
       if (existsSync(exe)) {
         return spawnDetached(exe, [], { spawnImpl, windowsHide: true });
@@ -105,9 +152,8 @@ export async function launchChromeBrowser({
     return spawnDetached('cmd', ['/c', 'start', '', 'chrome'], { spawnImpl, windowsHide: true });
   }
 
-  const linuxBins = ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'];
   let lastErr;
-  for (const bin of linuxBins) {
+  for (const bin of candidates) {
     try {
       return await spawnDetached(bin, [], { spawnImpl });
     } catch (err) {
