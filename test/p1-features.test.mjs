@@ -376,3 +376,80 @@ test('P1-8: computer screenshot supports full_page (capped at 16000px) and eleme
   assert.deepEqual(elCall.params.clip, { x: 100, y: 540, width: 100, height: 80, scale: 1 });
   await rt.cdpInput.detachAll();
 });
+
+test('P1-9: formInput supports <select multiple> arrays and date/time/range/color inputs', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const src = fs.readFileSync(new URL('../extension/content/dom-agent.js', import.meta.url), 'utf8');
+  const sandbox = { Event: class { constructor(type, opts) { this.type = type; this.opts = opts; } } };
+  vm.runInNewContext(src, sandbox);
+
+  const mkEvents = () => {
+    const fired = [];
+    return { fired, dispatchEvent(e) { fired.push(e.type); } };
+  };
+  const optA = { value: 'a', textContent: 'Alpha', selected: true };
+  const optB = { value: 'b', textContent: 'Beta', selected: false };
+  const optC = { value: 'c', textContent: 'Gamma', selected: false };
+  const selEv = mkEvents();
+  const multiSelect = {
+    nodeType: 1,
+    tagName: 'SELECT',
+    multiple: true,
+    value: 'a',
+    options: [optA, optB, optC],
+    getAttribute: (k) => (k === 'multiple' ? '' : null),
+    dispatchEvent: selEv.dispatchEvent,
+    scrollIntoView() {},
+    focus() {},
+  };
+  const dateEv = mkEvents();
+  const dateInput = {
+    nodeType: 1,
+    tagName: 'INPUT',
+    type: 'date',
+    value: '',
+    getAttribute: (k) => (k === 'type' ? 'date' : null),
+    dispatchEvent: dateEv.dispatchEvent,
+    scrollIntoView() {},
+    focus() {},
+  };
+  const rangeEv = mkEvents();
+  const rangeInput = {
+    nodeType: 1,
+    tagName: 'INPUT',
+    type: 'range',
+    value: '0',
+    getAttribute: (k) => (k === 'type' ? 'range' : null),
+    dispatchEvent: rangeEv.dispatchEvent,
+    scrollIntoView() {},
+    focus() {},
+  };
+  const body = { nodeType: 1, tagName: 'BODY', children: [multiSelect, dateInput, rangeInput] };
+  const doc = {
+    body,
+    documentElement: { nodeType: 1, tagName: 'HTML', clientWidth: 1280, clientHeight: 800, children: [body] },
+    defaultView: { Event: sandbox.Event, innerWidth: 1280, innerHeight: 800, getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }) },
+  };
+  const agent = sandbox.__agyCreateDomAgent(doc);
+  agent.readPage({});
+  const msRes = agent.formInput({ ref: 'ref_1', value: ['b', 'gamma'] });
+  assert.equal(msRes.multiple, true);
+  assert.deepEqual([...msRes.values], ['b', 'c']);
+  assert.equal(optA.selected, false);
+  assert.equal(optB.selected, true);
+  assert.equal(optC.selected, true);
+  assert.deepEqual([...selEv.fired], ['input', 'change']);
+  assert.throws(() => agent.formInput({ ref: 'ref_1', value: ['missing'] }), /not found/);
+
+  const dRes = agent.formInput({ ref: 'ref_2', value: '2026-12-25' });
+  assert.equal(dRes.type, 'date');
+  assert.equal(dRes.value, '2026-12-25');
+  assert.deepEqual([...dateEv.fired], ['input', 'change']);
+
+  const rRes = agent.formInput({ ref: 'ref_3', value: 75 });
+  assert.equal(rRes.type, 'range');
+  assert.equal(rRes.value, '75');
+  assert.deepEqual([...rangeEv.fired], ['input', 'change']);
+});
+

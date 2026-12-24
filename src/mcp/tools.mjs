@@ -169,8 +169,13 @@ export const TOOL_DEFINITIONS = [
         tabId: { type: 'number', description: 'Target Chrome tabId.' },
         ref: { type: 'string', description: 'Element reference ID from read_page or find (e.g., "ref_5").' },
         value: {
-          oneOf: [{ type: 'string' }, { type: 'boolean' }, { type: 'number' }],
-          description: 'Text/number value to enter, option value/label for <select>, or boolean for checkboxes/radios.',
+          oneOf: [
+            { type: 'string' },
+            { type: 'boolean' },
+            { type: 'number' },
+            { type: 'array', items: { type: 'string' } },
+          ],
+          description: 'Text/number/date/time/range/color value, option value/label for <select>, string array for <select multiple>, or boolean for checkboxes/radios.',
         },
       },
     },

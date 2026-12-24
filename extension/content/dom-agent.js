@@ -867,8 +867,26 @@
       }
 
       if (tag === 'select') {
-        const strVal = String(value);
         const options = Array.from(el.options || el.querySelectorAll?.('option') || []);
+        const isMultiple = Boolean(el.multiple || el.getAttribute?.('multiple') !== null || Array.isArray(value));
+        if (isMultiple && Array.isArray(value)) {
+          const wanted = value.map((v) => String(v));
+          const matched = [];
+          for (const strVal of wanted) {
+            const opt =
+              options.find((o) => o.value === strVal) ||
+              options.find((o) => normalizeText(o.textContent).toLowerCase() === strVal.toLowerCase());
+            if (!opt) throw new Error(`Option "${strVal}" not found in <select multiple> ${ref}`);
+            matched.push(opt);
+          }
+          for (const opt of options) opt.selected = matched.includes(opt);
+          const selectedValues = matched.map((o) => o.value);
+          if (matched[0]) setNativeValue(el, matched[0].value);
+          dispatchBubblingEvent(el, 'input');
+          dispatchBubblingEvent(el, 'change');
+          return { ref, tag, multiple: true, values: selectedValues };
+        }
+        const strVal = String(value);
         const match =
           options.find((o) => o.value === strVal) ||
           options.find((o) => normalizeText(o.textContent).toLowerCase() === strVal.toLowerCase());
@@ -902,10 +920,13 @@
         return { ref, tag, contentEditable: true, value: el.textContent };
       }
 
+      const typedInputs = new Set(['date', 'time', 'datetime-local', 'month', 'week', 'range', 'color']);
       setNativeValue(el, String(value));
       dispatchBubblingEvent(el, 'input');
       dispatchBubblingEvent(el, 'change');
-      return { ref, tag, value: el.value };
+      return typedInputs.has(inputType)
+        ? { ref, tag, type: inputType, value: el.value }
+        : { ref, tag, value: el.value };
     }
 
     function locateTarget({ ref, coordinate }) {
