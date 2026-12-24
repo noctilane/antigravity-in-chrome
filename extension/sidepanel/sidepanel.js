@@ -34,10 +34,18 @@ const els = {
   pairingKey: document.getElementById('pairing-key'),
   savePairingBtn: document.getElementById('save-pairing-btn'),
   pairingStatus: document.getElementById('pairing-status'),
+  demoToggleBtn: document.getElementById('demo-toggle-btn'),
+  demoMicBtn: document.getElementById('demo-mic-btn'),
+  demoNoteForm: document.getElementById('demo-note-form'),
+  demoNoteInput: document.getElementById('demo-note-input'),
+  demoStatus: document.getElementById('demo-status'),
 };
 
 let currentShortcuts = [];
 let stoppedByUser = false;
+let demoRecordingActive = false;
+let speechRec = null;
+let micEnabled = false;
 
 function sendBg(msg) {
   return new Promise((resolve) => {
@@ -171,6 +179,92 @@ function render(state, context) {
     li.textContent = `${statusMark} ${log.method}${log.tabId ? ` #${log.tabId}` : ''} (${log.durationMs}ms)`;
     els.activityList.appendChild(li);
   }
+
+  // Demo Recorder
+  demoRecordingActive = Boolean(state.demoRecording);
+  if (els.demoToggleBtn) {
+    els.demoToggleBtn.textContent = demoRecordingActive ? t('btnStopDemo') : t('btnStartDemo');
+    els.demoToggleBtn.className = `btn ${demoRecordingActive ? 'btn-danger' : 'btn-primary'}`;
+  }
+  if (els.demoMicBtn) {
+    const SpeechCtor = globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition;
+    els.demoMicBtn.style.display = SpeechCtor ? '' : 'none';
+    els.demoMicBtn.textContent = micEnabled ? t('btnMicOn') : t('btnMicOff');
+    els.demoMicBtn.className = `btn ${micEnabled ? 'btn-primary' : 'btn-ghost'}`;
+  }
+  if (els.demoStatus) {
+    if (state.demoRecording) {
+      els.demoStatus.textContent = `● REC (${state.demoRecording.id}) · ${state.demoRecording.behaviorCount} actions · ${state.demoRecording.narrationCount} notes`;
+    } else {
+      els.demoStatus.textContent = `${state.savedDemosCount || 0} saved`;
+    }
+  }
+  if (!demoRecordingActive && speechRec) {
+    stopSpeechRecognition();
+  }
+}
+
+function stopSpeechRecognition() {
+  micEnabled = false;
+  if (speechRec) {
+    try {
+      speechRec.onend = null;
+      speechRec.stop();
+    } catch {
+      // ignore
+    }
+    speechRec = null;
+  }
+  if (els.demoMicBtn) {
+    els.demoMicBtn.textContent = t('btnMicOff');
+    els.demoMicBtn.className = 'btn btn-ghost';
+  }
+}
+
+function toggleSpeechRecognition() {
+  const SpeechCtor = globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition;
+  if (!SpeechCtor) return;
+  if (micEnabled) {
+    stopSpeechRecognition();
+    return;
+  }
+  try {
+    const rec = new SpeechCtor();
+    rec.continuous = true;
+    rec.interimResults = false;
+    rec.lang = globalThis.chrome?.i18n?.getUILanguage?.() || navigator.language || 'en-US';
+    rec.onresult = (event) => {
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        if (event.results[i].isFinal) {
+          const transcript = String(event.results[i][0]?.transcript || '').trim();
+          if (transcript) {
+            void sendBg({ type: 'agy:demo-annotate', text: transcript, source: 'speech' }).then(refresh);
+          }
+        }
+      }
+    };
+    rec.onerror = () => {
+      stopSpeechRecognition();
+    };
+    rec.onend = () => {
+      if (micEnabled && demoRecordingActive) {
+        try {
+          rec.start();
+        } catch {
+          stopSpeechRecognition();
+        }
+      }
+    };
+    rec.start();
+    speechRec = rec;
+    micEnabled = true;
+    if (els.demoMicBtn) {
+      els.demoMicBtn.textContent = t('btnMicOn');
+      els.demoMicBtn.className = 'btn btn-primary';
+    }
+  } catch {
+    stopSpeechRecognition();
+  }
 }
 
 function escapeHtml(str) {
@@ -210,6 +304,29 @@ els.shortcutForm.addEventListener('submit', async (evt) => {
   const next = [...currentShortcuts.filter((s) => s.name !== name), { name, prompt }];
   await sendBg({ type: 'agy:save-shortcuts', shortcuts: next });
   els.shortcutForm.reset();
+  await refresh();
+});
+
+els.demoToggleBtn?.addEventListener('click', async () => {
+  if (demoRecordingActive) {
+    stopSpeechRecognition();
+    await sendBg({ type: 'agy:demo-stop' });
+  } else {
+    await sendBg({ type: 'agy:demo-start' });
+  }
+  await refresh();
+});
+
+els.demoMicBtn?.addEventListener('click', () => {
+  toggleSpeechRecognition();
+});
+
+els.demoNoteForm?.addEventListener('submit', async (evt) => {
+  evt.preventDefault();
+  const text = els.demoNoteInput.value.trim();
+  if (!text) return;
+  await sendBg({ type: 'agy:demo-annotate', text, source: 'note' });
+  els.demoNoteInput.value = '';
   await refresh();
 });
 

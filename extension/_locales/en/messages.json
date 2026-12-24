@@ -163,5 +163,29 @@
         "example": "avatar.png"
       }
     }
+  },
+  "demoRecorderHeading": {
+    "message": "Demo Recorder"
+  },
+  "demoRecorderHint": {
+    "message": "Record clicks, inputs, and notes across attached tabs (Alt+Click demonstrates without firing)."
+  },
+  "btnStartDemo": {
+    "message": "Record Demo"
+  },
+  "btnStopDemo": {
+    "message": "Stop Recording"
+  },
+  "btnMicOn": {
+    "message": "Mic: On"
+  },
+  "btnMicOff": {
+    "message": "Mic: Off"
+  },
+  "demoNotePlaceholder": {
+    "message": "Add narration or step note..."
+  },
+  "btnAddNote": {
+    "message": "Add Note"
   }
 }

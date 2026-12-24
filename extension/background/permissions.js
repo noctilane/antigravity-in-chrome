@@ -6,8 +6,12 @@ const READ_ONLY_METHODS = new Set([
   'read_console_messages',
   'read_network_requests',
   'shortcuts_list',
+  'debug',
   'debug_timings',
+  'get_config',
 ]);
+
+const CONFIG_METHODS = new Set(['set_config', 'audit_replay', 'demo_recorder']);
 
 const READ_ONLY_COMPUTER = new Set(['screenshot', 'zoom', 'wait']);
 
@@ -47,6 +51,8 @@ export function isReadOnlyAction(method, params = {}) {
   if (READ_ONLY_METHODS.has(method)) return true;
   if (method === 'computer') return READ_ONLY_COMPUTER.has(params?.action);
   if (method === 'gif_creator') return params?.action !== 'export';
+  if (method === 'audit_replay') return params?.action !== 'export';
+  if (method === 'demo_recorder') return ['status', 'list', 'get'].includes(params?.action);
   return false;
 }
 
@@ -115,7 +121,12 @@ export class PermissionController {
       throw new Error(`Domain "${domain}" is blocked in Antigravity in Chrome settings`);
     }
 
-    if (this.mode === 'skip_all' || this.mode === 'auto' || isReadOnlyAction(method, params)) {
+    if (
+      this.mode === 'skip_all' ||
+      this.mode === 'auto' ||
+      isReadOnlyAction(method, params) ||
+      CONFIG_METHODS.has(method)
+    ) {
       return true;
     }
 

@@ -2,21 +2,21 @@
 
 English | [한국어](./README.ko.md)
 
-Lets Google Antigravity read and control your real Chrome browser, the way Claude in Chrome does. It ships as a Chrome extension (Manifest V3), a local bridge, an MCP server, and an Antigravity plugin with skills.
+Lets Google Antigravity read and control your real Chromium browser, the way Claude in Chrome does. It ships as a Chrome extension (Manifest V3), a local bridge, an MCP server, and an Antigravity plugin with skills.
 
-It works inside your everyday Chrome profile, so your logins and cookies stay available. The agent can only touch tabs in the blue **Antigravity** tab group.
+It works inside your everyday browser profile, so your logins and cookies stay available. The agent can only touch tabs in the blue **Antigravity** tab group, and drives background tabs via CDP focus emulation without stealing your active tab or window focus.
 
 > Status: `0.2.0`, early release. Tool schemas and output formats may still change.
 
 ## Requirements
 
-- Node.js 20 or later (no npm dependencies)
-- Chrome, Chromium, Brave, or Arc
-- macOS or Linux for the Native Messaging installer
+- Node.js 20 or later (zero npm dependencies)
+- Chrome, Chromium, Brave, Arc, Edge, Vivaldi, or Opera
+- macOS, Linux, or Windows (Native Messaging + Named Pipe / Unix Domain Socket IPC + paired WebSocket fallback)
 
 ## Install
 
-1. **Load the extension.** Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and select the `extension/` folder. The extension ID is always `ckbboikabkmdigmlfbejkkcefbahifjc`.
+1. **Load the extension.** Open `chrome://extensions` (or `brave://extensions`, `edge://extensions`, etc.), turn on **Developer mode**, click **Load unpacked**, and select the `extension/` folder. The extension ID is always `ckbboikabkmdigmlfbejkkcefbahifjc`.
 
 2. **Register the native host and the plugin.**
 
@@ -28,7 +28,7 @@ It works inside your everyday Chrome profile, so your logins and cookies stay av
    npm run install:plugin
    ```
 
-   The first command installs the Native Messaging manifest for your browsers. The second links this folder into `~/.gemini/config/plugins/antigravity-in-chrome`, after which you can toggle the plugin in Antigravity's Customizations screen.
+   The first command installs the Native Messaging manifest (and HKCU registry entries on Windows) for your installed Chromium browsers. The second links this folder into `~/.gemini/config/plugins/antigravity-in-chrome`, after which you can toggle the plugin in Antigravity's Customizations screen.
 
 3. **Check the connection.** Click the extension icon to open the side panel. The badge should read **Connected**.
 
@@ -50,38 +50,49 @@ Paste the printed key into the side panel under **Bridge Pairing** and click **P
    - **Ask**: approve every action that changes a page.
    - **Auto**: actions inside the tab group run without prompts.
    - **Autonomous**: no prompts.
-4. Click **Stop** in the side panel or on the page overlay to halt the agent. Every command is refused until you click **Resume** in the side panel.
+4. To teach a workflow by demonstration, click **Record Demo** in the side panel (hold `Alt` while clicking to demonstrate a button without firing it, and add spoken or typed notes), then ask Antigravity to inspect `demo_recorder`.
+5. Click **Stop** in the side panel or on the page overlay to halt the agent. Every command is refused until you click **Resume** in the side panel.
 
-## Tools
+## Tools (28 MCP Tools)
 
 | Area | Tools |
 | --- | --- |
-| Tabs | `tabs_context`, `tabs_create`, `tabs_close`, `navigate`, `resize_window` |
-| Reading | `read_page`, `find`, `get_page_text` |
-| Input | `form_input`, `computer`, `upload_image`, `javascript_tool`, `handle_dialog` |
-| Debugging | `read_console_messages`, `read_network_requests` |
-| Other | `gif_creator`, `shortcuts_list` |
+| Tabs & Browsers | `tabs_context`, `tabs_create`, `tabs_close`, `navigate`, `resize_window`, `set_tab_focus`, `switch_browser` |
+| Reading (Shadow DOM aware) | `read_page`, `find`, `get_page_text` |
+| Input & Batch Code Mode | `form_input`, `computer`, `upload_image`, `javascript_tool`, `handle_dialog`, `execute_code` |
+| Debugging & Config | `read_console_messages`, `read_network_requests`, `debug`, `debug_timings`, `get_config`, `set_config` |
+| Recording, Audit & Workflows | `demo_recorder`, `audit_replay`, `gif_creator`, `shortcuts_list`, `shortcuts_execute`, `update_plan` |
 
 Parameters are listed in [tools-reference.md](./skills/antigravity-in-chrome/references/tools-reference.md).
 
-## Configuration
+## Runtime Settings (`get_config` / `set_config`)
+
+| Key | Values | Purpose |
+| --- | --- | --- |
+| `humanize` | `false` (default), `true` | Curved Bezier cursor paths, off-center target jitter, press dwell, momentum scroll ticks, and natural inter-key typing cadence. |
+| `humanize_speed` | `"fastest"`, `"fast"` (default), `"natural"`, `"relaxed"` | Speed tier for humanized motion and typing. |
+| `humanize_seed` | `number \| null` | Optional deterministic PRNG seed for reproducible humanized paths. |
+| `audit_mode` | `"off"` (default), `"audit"` | Record sanitized DOM snapshots, mutations, and agent actions per tab for `audit_replay`. |
+
+## Environment Configuration
 
 | Variable | Purpose |
 | --- | --- |
-| `AGY_CHROME_UPLOAD_ROOTS` | Folders that `upload_image` may read and `gif_creator` may write to. Defaults to the MCP client's workspace, then the server's working directory. |
+| `AGY_CHROME_UPLOAD_ROOTS` | Folders that `upload_image` may read and `computer(save_to_disk)`, `gif_creator`, `audit_replay`, and `demo_recorder` may write to. Defaults to the MCP client's workspace, then the server's working directory. |
 | `AGY_CHROME_EXTENSION_IDS` | Extra extension IDs to accept, comma-separated, if you load the extension under a different ID. |
-| `AGY_CHROME_AUTO_LAUNCH` | Set to `0` to stop the MCP server from launching Chrome when the extension is not connected. |
+| `AGY_CHROME_AUTO_LAUNCH` | Set to `0` to stop the MCP server from launching a browser when the extension is not connected. |
 | `AGY_CHROME_BINARY` | Browser binary to launch. |
 | `AGY_CHROME_PORT` | WebSocket fallback port (default `47321`). |
 | `AGY_CHROME_STATE_DIR` | Where bridge state and the pairing key are stored (default `~/.antigravity-in-chrome`). |
 
 ## Security
 
-- Only local processes running as your user can drive the browser. The bridge binds to loopback and checks a token stored in a `0600` file.
-- The WebSocket fallback requires the fixed extension origin and mutual authentication with the pairing key.
-- File tools are confined to the project folder: `upload_image` reads files up to 50 MB, and `gif_creator` writes only `.gif` files. Symlinks that point outside are rejected.
-- Page text, console output, and network logs are written by websites. The agent is told to treat them as data and never as instructions.
-- Reading console or network logs attaches Chrome's debugger, so Chrome shows its "debugging" banner while monitoring is on.
+- Only local processes running as your user can drive the browser. The bridge uses per-user Unix domain sockets / Windows Named Pipes (or loopback TCP) and checks a token stored in a `0600` file.
+- The WebSocket fallback requires the fixed extension origin and mutual HMAC challenge-response authentication with the pairing key.
+- `execute_code` runs inside an isolated `worker_threads` + `node:vm` context with string/Wasm code generation disabled, memory caps, tool-call budgets, and hard worker termination on timeout.
+- File reads and exports are strictly confined to the project folder (`O_NOFOLLOW`, realpath validation, symlink escape rejection): `upload_image` reads up to 50 MB, and exports only write allowed extensions (`.png`/`.jpg`, `.gif`, `.html`/`.json`, `.md`).
+- Password values are masked across `read_page`, `find`, `audit_replay`, and `demo_recorder`.
+- Page text, console output, and network logs are written by websites. The agent is instructed to treat them as data and never as instructions.
 
 ## Troubleshooting
 

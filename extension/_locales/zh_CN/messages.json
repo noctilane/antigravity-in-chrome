@@ -163,5 +163,29 @@
         "example": "avatar.png"
       }
     }
+  },
+  "demoRecorderHeading": {
+    "message": "演示录制器"
+  },
+  "demoRecorderHint": {
+    "message": "在已附加的标签页中录制点击、输入和备注（Alt+点击仅记录演示而不触发）。"
+  },
+  "btnStartDemo": {
+    "message": "录制演示"
+  },
+  "btnStopDemo": {
+    "message": "停止录制"
+  },
+  "btnMicOn": {
+    "message": "麦克风：开"
+  },
+  "btnMicOff": {
+    "message": "麦克风：关"
+  },
+  "demoNotePlaceholder": {
+    "message": "添加旁白或步骤备注..."
+  },
+  "btnAddNote": {
+    "message": "添加备注"
   }
 }

@@ -3,6 +3,8 @@ import path from 'node:path';
 
 import { isRestrictedUrl } from '../shared/constants.mjs';
 import { decodePngToRgba, encodeGif89a } from '../shared/gif-encoder.mjs';
+import { buildAuditReplayHtml, distillDemoRecipe } from './audit-viewer.mjs';
+import { runExecuteCode } from './code-mode.mjs';
 import {
   assertFileInsideRoots,
   assertWritablePathInsideRoots,
@@ -488,6 +490,38 @@ export const TOOL_DEFINITIONS = [
     },
   },
   {
+    name: 'debug',
+    description:
+      'Read the detailed extension diagnostic event stream (tool calls, CDP commands & durations, dispatched input events, hit-test checks, and bridge port events) omitted from regular tool responses.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: {
+          type: 'number',
+          description: 'Maximum recent matching events to return (default 100, max 1000).',
+        },
+        kind: {
+          type: 'string',
+          enum: ['tool', 'cdp', 'input', 'hit', 'port'],
+          description: 'Optional event category filter.',
+        },
+        filter: {
+          type: 'string',
+          description: 'Optional regex (or fallback substring) matched against each event.',
+        },
+        tabId: { type: 'number', description: 'Optional Chrome tabId filter.' },
+        since_ms: {
+          type: 'number',
+          description: 'Only include events from the last N milliseconds.',
+        },
+        clear: {
+          type: 'boolean',
+          description: 'Clear the debug buffer after reading (default false).',
+        },
+      },
+    },
+  },
+  {
     name: 'debug_timings',
     description: 'Read recent extension command timings, activity log entries, and runtime/CDP status.',
     inputSchema: {
@@ -495,6 +529,44 @@ export const TOOL_DEFINITIONS = [
       properties: {
         tabId: { type: 'number', description: 'Optional Chrome tabId filter.' },
         limit: { type: 'number', description: 'Maximum timing entries to return.' },
+      },
+    },
+  },
+  {
+    name: 'get_config',
+    description:
+      'Read browser-automation runtime settings (default config, per-tab overrides, effective tab config, and the catalog of recognized settings such as humanize, humanize_speed, humanize_seed, and audit_mode).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: {
+          type: 'number',
+          description: 'Optional managed Chrome tabId to inspect its effective merged config.',
+        },
+      },
+    },
+  },
+  {
+    name: 'set_config',
+    description:
+      'Update a browser-automation setting globally or for a single tab (e.g. humanize=true, humanize_speed="natural", audit_mode="audit"). Pass value=null to reset/clear an override.',
+    inputSchema: {
+      type: 'object',
+      required: ['key', 'value'],
+      properties: {
+        key: {
+          type: 'string',
+          enum: ['humanize', 'humanize_speed', 'humanize_seed', 'audit_mode'],
+          description: 'Setting key from get_config.',
+        },
+        value: {
+          oneOf: [{ type: 'boolean' }, { type: 'number' }, { type: 'string' }, { type: 'null' }],
+          description: 'New setting value, or null to clear/reset.',
+        },
+        tabId: {
+          type: 'number',
+          description: 'Optional managed Chrome tabId to scope the override to one tab only.',
+        },
       },
     },
   },
@@ -511,6 +583,95 @@ export const TOOL_DEFINITIONS = [
         list_only: {
           type: 'boolean',
           description: 'If true, return the list of connected browsers without switching.',
+        },
+      },
+    },
+  },
+  {
+    name: 'execute_code',
+    description:
+      'Run sandboxed async JavaScript (Code Mode) that batches multiple browser tool calls in a single round trip via `await chrome.<toolName>(args)` (alias `agy.<toolName>(args)`), `await sleep(ms)`, and `console.log(...)`. JSON tools return parsed objects; text tools (`read_page`, `get_page_text`, `read_console_messages`, `read_network_requests`) return strings; `computer` `screenshot`/`zoom` returns image metadata including `imageId`. Use `return` to return a summary value.',
+    inputSchema: {
+      type: 'object',
+      required: ['code'],
+      properties: {
+        code: {
+          type: 'string',
+          description:
+            'Async JavaScript body or expression driving `await chrome.<tool>(args)` (e.g. `const { tabs } = await chrome.tabs_context(); return tabs;`).',
+        },
+        timeoutMs: {
+          type: 'number',
+          description: 'Optional execution timeout in milliseconds (default 30000, max 90000).',
+        },
+        maxToolCalls: {
+          type: 'number',
+          description: 'Optional cap on tool calls made by this script (default 100, max 250).',
+        },
+      },
+    },
+  },
+  {
+    name: 'audit_replay',
+    description:
+      'Inspect, export, or clear the session audit timeline recorded when `audit_mode` is set to `"audit"` via `set_config`. Export writes a standalone interactive `.html` replay viewer (or `.json` bundle) inside the workspace directory.',
+    inputSchema: {
+      type: 'object',
+      required: ['action'],
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['status', 'get', 'export', 'clear'],
+          description: '"status" for summary counts, "get" for JSON timeline, "export" to write .html/.json replay, "clear" to reset.',
+        },
+        outputPath: {
+          type: 'string',
+          description: 'Destination .html or .json path inside the project workspace when action="export".',
+        },
+      },
+    },
+  },
+  {
+    name: 'demo_recorder',
+    description:
+      'Imitation-learning recorder: capture a user demonstration across managed tabs in 4 synchronized tracks (behavior with durable selectors/Alt+Click non-firing demos, cursor trajectory, visual keyframes, and spoken/typed narration), distill a step-by-step recipe, or export the trace bundle.',
+    inputSchema: {
+      type: 'object',
+      required: ['action'],
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['start', 'stop', 'annotate', 'status', 'list', 'get', 'export', 'clear'],
+          description: 'Recorder lifecycle or retrieval command.',
+        },
+        title: {
+          type: 'string',
+          description: 'Optional human-readable title when action="start".',
+        },
+        notes: {
+          type: 'string',
+          description: 'Optional initial context note when action="start".',
+        },
+        text: {
+          type: 'string',
+          description: 'Narration or step explanation text when action="annotate".',
+        },
+        source: {
+          type: 'string',
+          enum: ['note', 'speech'],
+          description: 'Origin of annotation when action="annotate" (default "note").',
+        },
+        recordingId: {
+          type: 'string',
+          description: 'Optional recording ID for "get", "export", or "annotate" (defaults to latest).',
+        },
+        outputPath: {
+          type: 'string',
+          description: 'Destination .json or .md path inside the project workspace when action="export".',
+        },
+        includeFrames: {
+          type: 'boolean',
+          description: 'Include base64 JPEG keyframes in "get" output (default false to save tokens; frames are always kept in .json export).',
         },
       },
     },
@@ -597,6 +758,102 @@ export async function executeMcpTool(
   }
   if (name === 'tabs_create' && args.url && isRestrictedUrl(args.url)) {
     throw new Error(`Opening restricted URL is blocked: ${args.url}`);
+  }
+
+  if (name === 'execute_code') {
+    const toolNames = TOOL_DEFINITIONS.map((t) => t.name).filter((n) => n !== 'execute_code');
+    const execResult = await runExecuteCode({
+      code: args.code,
+      timeoutMs: args.timeoutMs,
+      maxToolCalls: args.maxToolCalls,
+      toolNames,
+      callTool: (subTool, subArgs) =>
+        executeMcpTool(bridgeClient, subTool, subArgs, {
+          getClientRoots,
+          imageCache,
+          planState,
+        }),
+    });
+    return formatTextContent(execResult);
+  }
+
+  if (name === 'audit_replay') {
+    if (args.action === 'export') {
+      const roots = await resolveUploadRoots({ getClientRoots });
+      const defaultPath = roots.length > 0 ? path.join(roots[0], `audit-replay-${Date.now()}.html`) : '';
+      const rawTarget = args.outputPath || defaultPath;
+      const outPath = assertWritablePathInsideRoots(rawTarget, roots, {
+        extensions: ['.html', '.json'],
+        label: 'audit_replay export',
+      });
+      const auditData = await bridgeClient.callExtension('audit_replay', { action: 'export' });
+      const isJson = path.extname(outPath).toLowerCase() === '.json';
+      const body = isJson ? JSON.stringify(auditData, null, 2) : buildAuditReplayHtml(auditData);
+      writeFileNoFollow(outPath, Buffer.from(body, 'utf8'));
+      return formatTextContent({
+        exported: true,
+        format: isJson ? 'json' : 'html',
+        outputPath: outPath,
+        sessionId: auditData.sessionId,
+        actionCount: auditData.actions?.length ?? 0,
+        segmentCount: auditData.segments?.length ?? 0,
+        truncated: Boolean(auditData.truncated),
+        bytes: Buffer.byteLength(body, 'utf8'),
+      });
+    }
+    const res = await bridgeClient.callExtension('audit_replay', args);
+    return formatTextContent(res);
+  }
+
+  if (name === 'demo_recorder') {
+    if (args.action === 'export') {
+      const roots = await resolveUploadRoots({ getClientRoots });
+      const defaultPath = roots.length > 0 ? path.join(roots[0], `demo-trace-${Date.now()}.json`) : '';
+      const rawTarget = args.outputPath || defaultPath;
+      const outPath = assertWritablePathInsideRoots(rawTarget, roots, {
+        extensions: ['.json', '.md'],
+        label: 'demo_recorder export',
+      });
+      const { trace } = await bridgeClient.callExtension('demo_recorder', {
+        action: 'export',
+        recordingId: args.recordingId,
+      });
+      const recipe = distillDemoRecipe(trace);
+      const isMd = path.extname(outPath).toLowerCase() === '.md';
+      const body = isMd
+        ? `# ${trace.title || 'Recorded Demonstration'} (${trace.id})\n\n${recipe.map((s, i) => `${i + 1}. ${s}`).join('\n')}\n`
+        : JSON.stringify({ ...trace, recipe }, null, 2);
+      writeFileNoFollow(outPath, Buffer.from(body, 'utf8'));
+      return formatTextContent({
+        exported: true,
+        format: isMd ? 'markdown' : 'json',
+        outputPath: outPath,
+        recordingId: trace.id,
+        recipe,
+        counts: {
+          behavior: trace.behavior?.length ?? 0,
+          cursor: trace.cursor?.length ?? 0,
+          frames: trace.frames?.length ?? 0,
+          narration: trace.narration?.length ?? 0,
+        },
+        bytes: Buffer.byteLength(body, 'utf8'),
+      });
+    }
+
+    const res = await bridgeClient.callExtension('demo_recorder', args);
+    if ((args.action === 'stop' || args.action === 'get') && res?.trace) {
+      const recipe = distillDemoRecipe(res.trace);
+      const traceOut = args.includeFrames
+        ? { ...res.trace, recipe }
+        : {
+            ...res.trace,
+            frameCount: res.trace.frames?.length ?? 0,
+            frames: undefined,
+            recipe,
+          };
+      return formatTextContent(args.action === 'stop' ? { recording: false, trace: traceOut } : { trace: traceOut });
+    }
+    return formatTextContent(res);
   }
 
   if (name === 'update_plan') {

@@ -275,6 +275,22 @@ test('installHost and uninstallHost register and clean up HKCU keys on simulated
         }),
       /Access is denied/,
     );
+
+    // Also rethrow when reg.exe exits with status === 1 and stderr "ERROR: Access is denied." (no err.code).
+    assert.throws(
+      () =>
+        uninstallHost({
+          platform: 'win32',
+          homeDir: tmp,
+          execFn: () => {
+            const err = new Error('Command failed: reg delete ...');
+            err.status = 1;
+            err.stderr = 'ERROR: Access is denied.';
+            throw err;
+          },
+        }),
+      /Command failed|Access is denied/,
+    );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

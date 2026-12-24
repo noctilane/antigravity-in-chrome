@@ -55,6 +55,22 @@
 
       <section class="card">
         <div class="row-between">
+          <h2 data-i18n="demoRecorderHeading">Demo Recorder</h2>
+          <div class="topbar-actions">
+            <button id="demo-mic-btn" class="btn btn-ghost" type="button" data-i18n="btnMicOff">Mic: Off</button>
+            <button id="demo-toggle-btn" class="btn btn-primary" type="button" data-i18n="btnStartDemo">Record Demo</button>
+          </div>
+        </div>
+        <p class="hint" data-i18n="demoRecorderHint">Record clicks, inputs, and notes across attached tabs (Alt+Click demonstrates without firing).</p>
+        <form id="demo-note-form" class="port-row">
+          <input id="demo-note-input" type="text" data-i18n-placeholder="demoNotePlaceholder" placeholder="Add narration or step note..." />
+          <button class="btn btn-secondary" type="submit" data-i18n="btnAddNote">Add Note</button>
+        </form>
+        <p id="demo-status" class="hint"></p>
+      </section>
+
+      <section class="card">
+        <div class="row-between">
           <h2 data-i18n="recentActivity">Recent Activity</h2>
           <button id="reconnect-btn" class="btn btn-ghost" type="button" data-i18n="btnReconnect">Reconnect</button>
         </div>

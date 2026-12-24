@@ -107,8 +107,11 @@ export function uninstallHost({
         registryKeysRemoved.push(key);
       } catch (err) {
         const text = `${err?.stderr ?? ''} ${err?.message ?? ''}`;
+        const isAccessDenied =
+          err?.code === 'EACCES' || err?.code === 'EPERM' || /access is denied|permission denied/i.test(text);
         const isMissing =
-          err?.code === 'ENOENT' || err?.status === 1 || /unable to find|cannot find|not found/i.test(text);
+          !isAccessDenied &&
+          (err?.code === 'ENOENT' || err?.status === 1 || /unable to find|cannot find|not found/i.test(text));
         if (!isMissing) throw err;
         // Ignore missing registry keys during uninstall.
       }

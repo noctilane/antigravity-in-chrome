@@ -24,7 +24,9 @@ export const READ_ONLY_TOOLS = new Set([
   'read_console_messages',
   'read_network_requests',
   'shortcuts_list',
+  'debug',
   'debug_timings',
+  'get_config',
   'update_plan',
   'switch_browser',
 ]);
@@ -38,6 +40,12 @@ export function isReadOnlyToolCall(toolName, args = {}) {
   }
   if (toolName === 'gif_creator') {
     return args?.action !== 'export';
+  }
+  if (toolName === 'audit_replay') {
+    return args?.action !== 'export';
+  }
+  if (toolName === 'demo_recorder') {
+    return ['status', 'list', 'get'].includes(args?.action);
   }
   return false;
 }

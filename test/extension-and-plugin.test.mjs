@@ -1399,5 +1399,60 @@ test('scroll_to, key repeat (1-100), debug_timings, shortcuts_execute, hello met
   assert.ok(dbg.timings.every((t) => t.tabId === tabId));
   assert.equal(dbg.runtime.permissionMode, 'ask');
   assert.equal(typeof dbg.runtime.attachedTabs, 'number');
+
+  // debug event stream records tool/cdp/input/hit/port events, handles invalid regex, and clears
+  const fullDebug = await runtime.dispatchCommand('debug', { limit: 500 });
+  assert.ok(fullDebug.events.some((e) => e.kind === 'port'));
+  assert.ok(fullDebug.events.some((e) => e.kind === 'cdp'));
+  assert.ok(fullDebug.events.some((e) => e.kind === 'input'));
+  assert.ok(fullDebug.events.some((e) => e.kind === 'tool'));
+  // Reading debug itself does not pollute the buffer
+  assert.equal(fullDebug.events.some((e) => e.message.startsWith('debug ')), false);
+
+  const badRegexDebug = await runtime.dispatchCommand('debug', { filter: '[unclosed', tabId });
+  assert.match(badRegexDebug.filterWarning, /Invalid regex/);
+
+  const clearedDebug = await runtime.dispatchCommand('debug', { kind: 'input', clear: true });
+  assert.ok(clearedDebug.count >= 1);
+  const afterClear = await runtime.dispatchCommand('debug', {});
+  assert.equal(afterClear.totalInBuffer, 0);
+  assert.equal(afterClear.droppedCount, 0);
   await runtime.cdpInput.detachAll();
 });
+
+test('CdpInputController._detectBrave does not latch false on DialogOpenedError and retries once dialog clears', async () => {
+  const { CdpInputController } = await import('../extension/background/cdp-input.js');
+  const mock = createMockChrome();
+  let versionCalls = 0;
+  mock.api.debugger.sendCommand = async (_target, method) => {
+    if (method === 'Browser.getVersion') {
+      versionCalls++;
+      return { product: 'Brave/1.75.0', userAgent: 'Mozilla/5.0 Brave Chrome/133.0' };
+    }
+    return {};
+  };
+
+  const ctrl = new CdpInputController({ chromeApi: mock.api, sleepFn: async () => {} });
+  // Simulate an open dialog blocking sendCdp on tab 1
+  ctrl._dialogs.set(1, { type: 'alert', message: 'wait', url: 'https://example.com', openedAt: Date.now() });
+  // Note: Browser.getVersion does not start with Input., so force DialogOpenedError on first call directly
+  const origSendCdp = ctrl.sendCdp.bind(ctrl);
+  let throwDialogOnce = true;
+  ctrl.sendCdp = async (tabId, method, params) => {
+    if (method === 'Browser.getVersion' && throwDialogOnce) {
+      throwDialogOnce = false;
+      const { DialogOpenedError } = await import('../extension/background/cdp-input.js');
+      throw new DialogOpenedError({ type: 'alert', message: 'blocked' });
+    }
+    return origSendCdp(tabId, method, params);
+  };
+
+  assert.equal(await ctrl._detectBrave(1), false);
+  assert.equal(ctrl._isBrave, null); // must NOT latch false
+  ctrl._dialogs.delete(1);
+  assert.equal(await ctrl._detectBrave(1), true);
+  assert.equal(ctrl._isBrave, true);
+  assert.equal(versionCalls, 1);
+  await ctrl.detachAll();
+});
+

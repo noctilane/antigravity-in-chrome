@@ -163,5 +163,29 @@
         "example": "avatar.png"
       }
     }
+  },
+  "demoRecorderHeading": {
+    "message": "デモレコーダー"
+  },
+  "demoRecorderHint": {
+    "message": "接続されたタブでのクリック・入力・メモを記録します（Alt+クリックは実行せずデモのみ記録）。"
+  },
+  "btnStartDemo": {
+    "message": "デモ録画"
+  },
+  "btnStopDemo": {
+    "message": "録画停止"
+  },
+  "btnMicOn": {
+    "message": "マイク: オン"
+  },
+  "btnMicOff": {
+    "message": "マイク: オフ"
+  },
+  "demoNotePlaceholder": {
+    "message": "ナレーションや手順メモを追加..."
+  },
+  "btnAddNote": {
+    "message": "メモ追加"
   }
 }

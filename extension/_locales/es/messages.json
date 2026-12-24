@@ -163,5 +163,29 @@
         "example": "avatar.png"
       }
     }
+  },
+  "demoRecorderHeading": {
+    "message": "Grabador de demostración"
+  },
+  "demoRecorderHint": {
+    "message": "Graba clics, entradas y notas en las pestañas adjuntas (Alt+Clic demuestra sin ejecutar)."
+  },
+  "btnStartDemo": {
+    "message": "Grabar demo"
+  },
+  "btnStopDemo": {
+    "message": "Detener grabación"
+  },
+  "btnMicOn": {
+    "message": "Mic: Activo"
+  },
+  "btnMicOff": {
+    "message": "Mic: Apagado"
+  },
+  "demoNotePlaceholder": {
+    "message": "Añadir narración o nota del paso..."
+  },
+  "btnAddNote": {
+    "message": "Añadir nota"
   }
 }

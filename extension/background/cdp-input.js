@@ -1,3 +1,5 @@
+import { pickTargetPoint, planCursorPath, planKeyDelays, planMomentumScroll } from './humanize.js';
+
 const SPECIAL_KEYS = {
   // `text` makes Chrome generate keypress/default actions (Enter submits forms, Space toggles).
   Enter: { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' },
@@ -160,6 +162,7 @@ export class CdpInputController {
     braveMouseDelayMs = 8,
     isBrave,
     sleepFn,
+    onDebug,
   } = {}) {
     this.chrome = chromeApi;
     // A tab that was just brought to the front has no composited frame yet.
@@ -167,6 +170,7 @@ export class CdpInputController {
     this.braveMouseDelayMs = braveMouseDelayMs;
     this._isBrave = typeof isBrave === 'boolean' ? isBrave : null;
     this._sleep = sleepFn ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this._onDebug = typeof onDebug === 'function' ? onDebug : null;
     this.imageScaler =
       imageScaler !== undefined
         ? imageScaler
@@ -179,6 +183,7 @@ export class CdpInputController {
     this._pinnedTabs = new Set(); // kept attached (no idle detach) while CDP monitoring is on
     this._dialogs = new Map(); // tabId -> open JavaScript dialog
     this._dialogWaiters = new Map(); // tabId -> Set<(dialog) => void>
+    this._cursorByTab = new Map(); // tabId -> { x, y } last dispatched pointer coordinate
 
     this.chrome.debugger?.onEvent?.addListener?.((source, method, params) => {
       const tabId = source?.tabId;
@@ -296,6 +301,7 @@ export class CdpInputController {
   async detach(tabId) {
     this._dialogs.delete(tabId);
     this._pinnedTabs.delete(tabId);
+    this._cursorByTab.delete(tabId);
     const timer = this._attachedTabs.get(tabId);
     if (timer) clearTimeout(timer);
     this._attachedTabs.delete(tabId);
@@ -316,10 +322,57 @@ export class CdpInputController {
     return this._dialogs.get(tabId) ?? null;
   }
 
+  _emitInputDebug(tabId, method, params, durationMs, err = null) {
+    if (!this._onDebug) return;
+    if (method === 'Input.dispatchMouseEvent') {
+      const coords =
+        params.x !== undefined && params.y !== undefined ? `(${Math.round(params.x)},${Math.round(params.y)})` : '';
+      const extra =
+        params.type === 'mouseWheel'
+          ? ` dx=${params.deltaX ?? 0} dy=${params.deltaY ?? 0}`
+          : params.button
+            ? ` button=${params.button} count=${params.clickCount ?? 1}`
+            : '';
+      this._onDebug({
+        kind: 'input',
+        tabId,
+        durationMs,
+        message: `${params.type} ${coords}${extra}${err ? ` ERROR: ${err.message}` : ''}`.trim(),
+      });
+    } else if (method === 'Input.dispatchKeyEvent') {
+      this._onDebug({
+        kind: 'input',
+        tabId,
+        durationMs,
+        message: `${params.type} key=${JSON.stringify(params.key ?? '')} code=${params.code ?? ''} mod=${params.modifiers ?? 0}${err ? ` ERROR: ${err.message}` : ''}`,
+      });
+    } else if (method === 'Input.insertText') {
+      this._onDebug({
+        kind: 'input',
+        tabId,
+        durationMs,
+        message: `insertText len=${String(params.text ?? '').length}${err ? ` ERROR: ${err.message}` : ''}`,
+      });
+    }
+  }
+
   async sendCdp(tabId, method, params = {}) {
     await this._ensureAttached(tabId);
+    const started = Date.now();
     if (!method.startsWith('Input.') && method !== 'Runtime.evaluate') {
-      return this.chrome.debugger.sendCommand({ tabId }, method, params);
+      try {
+        const out = await this.chrome.debugger.sendCommand({ tabId }, method, params);
+        this._onDebug?.({ kind: 'cdp', tabId, durationMs: Date.now() - started, message: `${method} ok` });
+        return out;
+      } catch (err) {
+        this._onDebug?.({
+          kind: 'cdp',
+          tabId,
+          durationMs: Date.now() - started,
+          message: `${method} ERROR: ${err?.message || err}`,
+        });
+        throw err;
+      }
     }
     const open = this._dialogs.get(tabId);
     if (open) throw new DialogOpenedError(open);
@@ -334,7 +387,16 @@ export class CdpInputController {
     });
     dialogOpened.catch(() => {});
     try {
-      return await Promise.race([this.chrome.debugger.sendCommand({ tabId }, method, params), dialogOpened]);
+      const out = await Promise.race([this.chrome.debugger.sendCommand({ tabId }, method, params), dialogOpened]);
+      const durationMs = Date.now() - started;
+      this._onDebug?.({ kind: 'cdp', tabId, durationMs, message: `${method} ok` });
+      if (method.startsWith('Input.')) this._emitInputDebug(tabId, method, params, durationMs);
+      return out;
+    } catch (err) {
+      const durationMs = Date.now() - started;
+      this._onDebug?.({ kind: 'cdp', tabId, durationMs, message: `${method} ERROR: ${err?.message || err}` });
+      if (method.startsWith('Input.')) this._emitInputDebug(tabId, method, params, durationMs, err);
+      throw err;
     } finally {
       cleanup();
     }
@@ -395,13 +457,69 @@ export class CdpInputController {
     return { handled: true, accepted: Boolean(accept), dialog };
   }
 
-  async mouseClick(tabId, { x, y, button = 'left', clickCount = 1, modifiers = 0 }) {
+  _originCursor(tabId, fallbackX, fallbackY) {
+    return (
+      this._cursorByTab.get(tabId) || {
+        x: Math.max(0, Math.round(fallbackX - 160)),
+        y: Math.max(0, Math.round(fallbackY - 120)),
+      }
+    );
+  }
+
+  async _dispatchCursorPath(tabId, points, { modifiers = 0, button } = {}) {
+    for (const pt of points) {
+      if (pt.delayMs > 0) await this._sleep(pt.delayMs);
+      await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: pt.x,
+        y: pt.y,
+        ...(button ? { button } : {}),
+        modifiers,
+      });
+      this._cursorByTab.set(tabId, { x: pt.x, y: pt.y });
+    }
+  }
+
+  async mouseClick(tabId, { x, y, button = 'left', clickCount = 1, modifiers = 0, humanize } = {}) {
+    if (humanize?.enabled) {
+      const rng = humanize.rng || Math.random;
+      const speed = humanize.speed || 'fast';
+      const landing = pickTargetPoint({ x, y }, humanize.targetRect || null, rng);
+      const from = this._originCursor(tabId, landing.x, landing.y);
+      const plan = planCursorPath(from, landing, { speed, rng, allowOvershoot: true });
+      await this._dispatchCursorPath(tabId, plan.points, { modifiers });
+      for (let c = 1; c <= clickCount; c++) {
+        await this._maybeBraveDelay(tabId);
+        await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
+          type: 'mousePressed',
+          x: landing.x,
+          y: landing.y,
+          button,
+          clickCount: c,
+          modifiers,
+        });
+        await this._sleep(plan.dwellMs);
+        await this._maybeBraveDelay(tabId);
+        await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
+          type: 'mouseReleased',
+          x: landing.x,
+          y: landing.y,
+          button,
+          clickCount: c,
+          modifiers,
+        });
+        if (c < clickCount) await this._sleep(Math.max(18, Math.round(plan.dwellMs * 0.8)));
+      }
+      return { clicked: true, x: landing.x, y: landing.y, button, clickCount, humanized: true };
+    }
+
     await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
       type: 'mouseMoved',
       x,
       y,
       modifiers,
     });
+    this._cursorByTab.set(tabId, { x, y });
     for (let c = 1; c <= clickCount; c++) {
       await this._maybeBraveDelay(tabId);
       await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
@@ -425,18 +543,62 @@ export class CdpInputController {
     return { clicked: true, x, y, button, clickCount };
   }
 
-  async mouseHover(tabId, { x, y, modifiers = 0 }) {
+  async mouseHover(tabId, { x, y, modifiers = 0, humanize } = {}) {
+    if (humanize?.enabled) {
+      const rng = humanize.rng || Math.random;
+      const speed = humanize.speed || 'fast';
+      const landing = pickTargetPoint({ x, y }, humanize.targetRect || null, rng);
+      const from = this._originCursor(tabId, landing.x, landing.y);
+      // No overshoot on hover: crossing element edge could fire mouseleave and dismiss menus/tooltips.
+      const plan = planCursorPath(from, landing, { speed, rng, allowOvershoot: false });
+      await this._dispatchCursorPath(tabId, plan.points, { modifiers });
+      await this._maybeBraveDelay(tabId);
+      return { hovered: true, x: landing.x, y: landing.y, humanized: true };
+    }
+
     await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
       type: 'mouseMoved',
       x,
       y,
       modifiers,
     });
+    this._cursorByTab.set(tabId, { x, y });
     await this._maybeBraveDelay(tabId);
     return { hovered: true, x, y };
   }
 
-  async mouseDrag(tabId, { startX, startY, endX, endY, modifiers = 0 }) {
+  async mouseDrag(tabId, { startX, startY, endX, endY, modifiers = 0, humanize } = {}) {
+    if (humanize?.enabled) {
+      const rng = humanize.rng || Math.random;
+      const speed = humanize.speed || 'fast';
+      const from = this._originCursor(tabId, startX, startY);
+      const approach = planCursorPath(from, { x: startX, y: startY }, { speed, rng, allowOvershoot: false });
+      await this._dispatchCursorPath(tabId, approach.points, { modifiers });
+      await this._maybeBraveDelay(tabId);
+      await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x: startX,
+        y: startY,
+        button: 'left',
+        clickCount: 1,
+        modifiers,
+      });
+      await this._sleep(approach.dwellMs);
+      const dragPlan = planCursorPath({ x: startX, y: startY }, { x: endX, y: endY }, { speed, rng, allowOvershoot: false });
+      await this._dispatchCursorPath(tabId, dragPlan.points, { modifiers, button: 'left' });
+      await this._sleep(dragPlan.dwellMs);
+      await this._maybeBraveDelay(tabId);
+      await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x: endX,
+        y: endY,
+        button: 'left',
+        clickCount: 1,
+        modifiers,
+      });
+      return { dragged: true, from: [startX, startY], to: [endX, endY], humanized: true };
+    }
+
     await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
       type: 'mouseMoved',
       x: startX,
@@ -469,13 +631,32 @@ export class CdpInputController {
       clickCount: 1,
       modifiers,
     });
+    this._cursorByTab.set(tabId, { x: endX, y: endY });
     return { dragged: true, from: [startX, startY], to: [endX, endY] };
   }
 
-  async scroll(tabId, { x = 400, y = 300, direction = 'down', amount = 3 }) {
+  async scroll(tabId, { x = 400, y = 300, direction = 'down', amount = 3, humanize } = {}) {
     const px = (amount || 3) * 120;
     const deltaX = direction === 'left' ? -px : direction === 'right' ? px : 0;
     const deltaY = direction === 'up' ? -px : direction === 'down' ? px : 0;
+
+    if (humanize?.enabled) {
+      const rng = humanize.rng || Math.random;
+      const speed = humanize.speed || 'fast';
+      const ticks = planMomentumScroll({ deltaX, deltaY, speed, rng });
+      for (const tick of ticks) {
+        if (tick.delayMs > 0) await this._sleep(tick.delayMs);
+        await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
+          type: 'mouseWheel',
+          x,
+          y,
+          deltaX: tick.deltaX,
+          deltaY: tick.deltaY,
+        });
+      }
+      return { scrolled: true, deltaX, deltaY, ticks: ticks.length, humanized: true };
+    }
+
     await this.sendCdp(tabId, 'Input.dispatchMouseEvent', {
       type: 'mouseWheel',
       x,
@@ -486,9 +667,12 @@ export class CdpInputController {
     return { scrolled: true, deltaX, deltaY };
   }
 
-  async typeText(tabId, text) {
+  async typeText(tabId, text, { humanize } = {}) {
     const str = String(text);
     const chars = [...str];
+    const delays = humanize?.enabled
+      ? planKeyDelays(str, { speed: humanize.speed || 'fast', rng: humanize.rng || Math.random })
+      : null;
     let nonAsciiBuf = '';
     const flushNonAscii = async () => {
       if (!nonAsciiBuf) return;
@@ -499,6 +683,9 @@ export class CdpInputController {
 
     for (let i = 0; i < chars.length; i++) {
       const ch = chars[i];
+      if (delays && i > 0 && delays[i] > 0) {
+        await this._sleep(delays[i]);
+      }
       if (ch === '\r' || ch === '\n') {
         await flushNonAscii();
         if (ch === '\r' && chars[i + 1] === '\n') i++;
@@ -532,7 +719,7 @@ export class CdpInputController {
       }
     }
     await flushNonAscii();
-    return { typed: str.length };
+    return humanize?.enabled ? { typed: str.length, humanized: true } : { typed: str.length };
   }
 
   /** Presses one combo ("cmd+a") or a space-separated sequence ("Tab Tab Enter"). */

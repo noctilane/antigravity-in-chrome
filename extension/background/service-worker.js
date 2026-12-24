@@ -7,6 +7,7 @@ import {
 } from './bridge-auth.js';
 import { CdpInputController, DialogOpenedError, parseModifierMask } from './cdp-input.js';
 import { CdpMonitor } from './cdp-monitor.js';
+import { CONFIG_CATALOG, createRng, getDefaultConfig, validateConfigEntry } from './humanize.js';
 import { PermissionController } from './permissions.js';
 import { TabGroupManager } from './tab-manager.js';
 
@@ -106,6 +107,28 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
   // but not the browser session); fall back to local where session is unavailable.
   const latchStorage = chrome.storage?.session ?? storage;
 
+  const DEBUG_MAX = timeouts.debugMax ?? 500;
+  const debugBootedAt = Date.now();
+  const debugLog = [];
+  let debugDropped = 0;
+
+  function recordDebug({ kind, tabId = null, durationMs = null, message = '', data } = {}) {
+    const entry = {
+      ts: Date.now(),
+      kind: String(kind || 'tool'),
+      tabId: tabId ?? null,
+      ...(typeof durationMs === 'number' ? { durationMs } : {}),
+      message: clip(String(message || ''), MAX_LOG_TEXT_CHARS),
+      ...(data !== undefined ? { data } : {}),
+    };
+    debugLog.push(entry);
+    if (debugLog.length > DEBUG_MAX) {
+      const drop = debugLog.length - DEBUG_MAX;
+      debugDropped += drop;
+      debugLog.splice(0, drop);
+    }
+  }
+
   const activityLog = [];
   const gifSessions = new Map(); // tabId -> { recording, frames, chars, droppedFrames }
   const uploads = new Map(); // uploadId -> { chunks, total, chars, createdAt }
@@ -150,10 +173,36 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
   // 'connecting-native' | 'connected-native' | 'authenticating-ws' | 'connected-ws' | 'disconnected'
   let connectionStatus = 'disconnected';
 
+  const MAX_AUDIT_ACTIONS = 1000;
+  const MAX_AUDIT_SEGMENTS = 200;
+  const MAX_AUDIT_CHARS = 8 * 1024 * 1024;
+  const MAX_SAVED_DEMOS = 10;
+  const MAX_DEMO_BEHAVIOR_TOTAL = 2500;
+  const MAX_DEMO_CURSOR_TOTAL = 5000;
+  const MAX_DEMO_FRAMES = 30;
+
+  function createEmptyAuditSession() {
+    return {
+      sessionId: `aud_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+      startedAt: Date.now(),
+      actions: [],
+      segments: [],
+      chars: 0,
+      truncated: false,
+      activeTabs: new Set(),
+      lastFrameAtByTab: new Map(),
+    };
+  }
+
+  let auditSession = createEmptyAuditSession();
+  let activeDemo = null;
+  const savedDemos = [];
+
   const sendStateNow = () => {
     const pendingCount = permissions.listPending().length;
-    chrome.action?.setBadgeText?.({ text: pendingCount > 0 ? String(pendingCount) : '' });
-    chrome.action?.setBadgeBackgroundColor?.({ color: '#EF4444' });
+    const badgeText = pendingCount > 0 ? String(pendingCount) : activeDemo ? 'REC' : '';
+    chrome.action?.setBadgeText?.({ text: badgeText });
+    chrome.action?.setBadgeBackgroundColor?.({ color: activeDemo && pendingCount === 0 ? '#DC2626' : '#EF4444' });
     chrome.runtime?.sendMessage?.({ type: 'agy:state-updated', state: getPublicState() }).catch?.(() => {});
   };
   // Each update makes an open side panel re-query every tab. Throttle bursts of commands:
@@ -174,12 +223,42 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         lastBroadcastAt = Date.now();
         sendStateNow();
       }, Math.max(0, wait));
+      trailingTimer.unref?.();
     }
   };
 
+  let defaultConfig = getDefaultConfig();
+  const tabConfigs = new Map(); // tabId -> partial config overrides
+  let globalRng = createRng(defaultConfig.humanize_seed);
+  const tabRngs = new Map(); // tabId -> seeded rng
+
+  function getEffectiveConfig(tabId) {
+    if (tabId === undefined || tabId === null) return { ...defaultConfig };
+    const override = tabConfigs.get(Number(tabId));
+    return override ? { ...defaultConfig, ...override } : { ...defaultConfig };
+  }
+
+  function getRngForTab(tabId, effective) {
+    if (tabId !== undefined && tabId !== null && tabRngs.has(Number(tabId))) {
+      return tabRngs.get(Number(tabId));
+    }
+    if (effective.humanize_seed !== null && tabId !== undefined && tabId !== null) {
+      const rng = createRng(effective.humanize_seed);
+      tabRngs.set(Number(tabId), rng);
+      return rng;
+    }
+    return globalRng;
+  }
+
   const permissions = new PermissionController({ storage, onStateChange: broadcastState });
   const tabManager = new TabGroupManager({ chromeApi: chrome });
-  const cdpInput = new CdpInputController({ chromeApi: chrome, imageScaler, activatePaintDelayMs: timeouts.activatePaintMs });
+  const cdpInput = new CdpInputController({
+    chromeApi: chrome,
+    imageScaler,
+    activatePaintDelayMs: timeouts.activatePaintMs,
+    sleepFn: timeouts.sleepFn,
+    onDebug: recordDebug,
+  });
   const cdpMonitor = new CdpMonitor({ chromeApi: chrome, cdpInput });
 
   // channelTamperProof describes the *capture path* only. Log text and URLs are always
@@ -274,6 +353,17 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       pendingApprovals: permissions.listPending(),
       activityLog: activityLog.slice(0, 25),
       shortcuts,
+      automationConfig: { ...defaultConfig },
+      demoRecording: activeDemo
+        ? {
+            id: activeDemo.id,
+            title: activeDemo.title,
+            startedAt: activeDemo.startedAt,
+            behaviorCount: activeDemo.behavior.length,
+            narrationCount: activeDemo.narration.length,
+          }
+        : null,
+      savedDemosCount: savedDemos.length,
     };
   }
 
@@ -328,6 +418,248 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       if (res?.missing) throw new Error(`Antigravity page agent could not be loaded in tab ${tabId}`);
     }
     return res?.value;
+  }
+
+  async function callRecorder(tabId, fnName, params = {}) {
+    const invoke = (name, p) => {
+      const rec = globalThis.__agyRecorder;
+      return rec ? { value: rec[name](p) } : { missing: true };
+    };
+    let res = await execInContent(tabId, invoke, [fnName, params]);
+    if (res?.missing) {
+      await chrome.scripting.executeScript({ target: { tabId }, files: ['content/recorder.js'] });
+      res = await execInContent(tabId, invoke, [fnName, params]);
+      if (res?.missing) return null;
+    }
+    return res?.value ?? null;
+  }
+
+  async function ensureTabAuditing(tabId) {
+    if (tabId === undefined || tabId === null) return false;
+    if (getEffectiveConfig(tabId).audit_mode !== 'audit') return false;
+    try {
+      await callRecorder(tabId, 'startAudit', { maskInputs: true });
+      auditSession.activeTabs.add(Number(tabId));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function flushTabAuditSegment(tabId, { refreshSnapshot = false, captureKeyframe = false } = {}) {
+    if (!auditSession.activeTabs.has(Number(tabId))) return;
+    try {
+      const flushed = await callRecorder(tabId, 'flushAudit', { refreshSnapshot });
+      if (!flushed) return;
+      const hasContent = Boolean(flushed.snapshot) || (Array.isArray(flushed.events) && flushed.events.length > 0);
+      if (!hasContent && !captureKeyframe) return;
+
+      let frameDataUrl;
+      const now = Date.now();
+      const lastFrame = auditSession.lastFrameAtByTab.get(Number(tabId)) || 0;
+      if (captureKeyframe && now - lastFrame >= 1500) {
+        try {
+          const shot = await withOverlaySuspended(tabId, { hide: true }, () =>
+            cdpInput.captureScreenshot(tabId, {
+              format: 'jpeg',
+              quality: 45,
+              getCssViewport: () => getCssViewport(tabId),
+            }),
+          );
+          if (shot?.base64Data) {
+            frameDataUrl = `data:${shot.mimeType || 'image/jpeg'};base64,${shot.base64Data}`;
+            auditSession.lastFrameAtByTab.set(Number(tabId), now);
+          }
+        } catch {
+          // keyframe is best-effort
+        }
+      }
+
+      const segment = {
+        ts: now,
+        tabId: Number(tabId),
+        url: flushed.url || '',
+        title: flushed.title || '',
+        ...(flushed.snapshot ? { snapshot: flushed.snapshot } : {}),
+        events: Array.isArray(flushed.events) ? flushed.events : [],
+        ...(frameDataUrl ? { frameDataUrl } : {}),
+      };
+      if (flushed.truncated) auditSession.truncated = true;
+      const estChars = JSON.stringify(segment).length;
+      if (
+        auditSession.segments.length >= MAX_AUDIT_SEGMENTS ||
+        auditSession.chars + estChars > MAX_AUDIT_CHARS
+      ) {
+        auditSession.truncated = true;
+        return;
+      }
+      auditSession.segments.push(segment);
+      auditSession.chars += estChars;
+    } catch {
+      // ignore unscriptable pages
+    }
+  }
+
+  function recordAuditAction(entry) {
+    if (auditSession.actions.length >= MAX_AUDIT_ACTIONS) {
+      auditSession.truncated = true;
+      return;
+    }
+    auditSession.actions.push(entry);
+  }
+
+  function ingestDemoBatch(tabId, batch, { captureFrame = false } = {}) {
+    if (!activeDemo || !batch) return;
+    activeDemo.tabs.add(Number(tabId));
+    if (batch.truncated) activeDemo.truncated = true;
+    for (const b of batch.behavior || []) {
+      if (activeDemo.behavior.length >= MAX_DEMO_BEHAVIOR_TOTAL) {
+        activeDemo.truncated = true;
+        break;
+      }
+      activeDemo.behavior.push({ ...b, tabId: Number(tabId) });
+    }
+    for (const c of batch.cursor || []) {
+      if (activeDemo.cursor.length >= MAX_DEMO_CURSOR_TOTAL) break;
+      activeDemo.cursor.push({ ...c, tabId: Number(tabId) });
+    }
+    if (captureFrame) {
+      const now = Date.now();
+      if (activeDemo.frames.length < MAX_DEMO_FRAMES && now - activeDemo.lastFrameAt >= 1000) {
+        activeDemo.lastFrameAt = now;
+        void withOverlaySuspended(tabId, { hide: true }, () =>
+          cdpInput.captureScreenshot(tabId, {
+            format: 'jpeg',
+            quality: 42,
+            getCssViewport: () => getCssViewport(tabId),
+          }),
+        )
+          .then((shot) => {
+            if (activeDemo && shot?.base64Data && activeDemo.frames.length < MAX_DEMO_FRAMES) {
+              activeDemo.frames.push({
+                ts: Date.now(),
+                tabId: Number(tabId),
+                mimeType: shot.mimeType || 'image/jpeg',
+                base64Data: shot.base64Data,
+              });
+            }
+          })
+          .catch(() => {});
+      }
+    }
+    broadcastState();
+  }
+
+  async function startDemoRecording({ title = '', notes = '' } = {}) {
+    if (activeDemo) {
+      return {
+        recording: true,
+        alreadyRecording: true,
+        recordingId: activeDemo.id,
+        startedAt: activeDemo.startedAt,
+      };
+    }
+    const id = `rec_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    activeDemo = {
+      id,
+      title: clip(String(title || 'User Demonstration'), 120),
+      startedAt: Date.now(),
+      behavior: [],
+      cursor: [],
+      frames: [],
+      narration: [],
+      truncated: false,
+      tabs: new Set(),
+      lastFrameAt: 0,
+    };
+    if (typeof notes === 'string' && notes.trim()) {
+      activeDemo.narration.push({ ts: Date.now(), source: 'note', text: clip(notes.trim(), 1000) });
+    }
+    const ctx = await tabManager.getContext({ createIfEmpty: false }).catch(() => ({ tabs: [] }));
+    const attachedTabs = [];
+    for (const t of ctx.tabs || []) {
+      activeDemo.tabs.add(t.tabId);
+      attachedTabs.push(t.tabId);
+      await callRecorder(t.tabId, 'startDemo', {}).catch(() => {});
+    }
+    if (trailingTimer) {
+      clearTimeout(trailingTimer);
+      trailingTimer = null;
+    }
+    lastBroadcastAt = Date.now();
+    sendStateNow();
+    return {
+      recording: true,
+      recordingId: id,
+      title: activeDemo.title,
+      startedAt: activeDemo.startedAt,
+      attachedTabs,
+    };
+  }
+
+  function annotateDemoRecording({ text = '', source = 'note', recordingId } = {}) {
+    const clean = clip(String(text || '').trim(), 1000);
+    if (!clean) throw new Error('demo_recorder annotate requires non-empty text');
+    const target =
+      recordingId && activeDemo?.id !== recordingId
+        ? savedDemos.find((d) => d.id === recordingId)
+        : activeDemo || savedDemos[0];
+    if (!target) throw new Error('No active or saved demo recording found to annotate');
+    const utterance = {
+      ts: Date.now(),
+      source: source === 'speech' ? 'speech' : 'note',
+      text: clean,
+    };
+    target.narration.push(utterance);
+    broadcastState();
+    return {
+      annotated: true,
+      recordingId: target.id,
+      utteranceCount: target.narration.length,
+      utterance,
+    };
+  }
+
+  async function stopDemoRecording() {
+    if (!activeDemo) {
+      throw new Error('No active demo recording is running');
+    }
+    const finishing = activeDemo;
+    const ctx = await tabManager.getContext({ createIfEmpty: false }).catch(() => ({ tabs: [] }));
+    const tabIds = new Set([...finishing.tabs, ...(ctx.tabs || []).map((t) => t.tabId)]);
+    for (const tid of tabIds) {
+      try {
+        const batch = await callRecorder(tid, 'stopDemo', {});
+        if (batch) ingestDemoBatch(tid, batch, { captureFrame: false });
+      } catch {
+        // tab may have closed or navigated to unscriptable URL
+      }
+    }
+    activeDemo = null;
+    const stoppedAt = Date.now();
+    const trace = {
+      schema: 'agy.demo.v1',
+      id: finishing.id,
+      title: finishing.title,
+      startedAt: finishing.startedAt,
+      stoppedAt,
+      durationMs: stoppedAt - finishing.startedAt,
+      truncated: finishing.truncated,
+      tabs: [...tabIds],
+      behavior: finishing.behavior.sort((a, b) => (a.ts || 0) - (b.ts || 0)),
+      cursor: finishing.cursor.sort((a, b) => (a.ts || 0) - (b.ts || 0)),
+      frames: finishing.frames,
+      narration: finishing.narration.sort((a, b) => (a.ts || 0) - (b.ts || 0)),
+    };
+    savedDemos.unshift(trace);
+    if (savedDemos.length > MAX_SAVED_DEMOS) savedDemos.length = MAX_SAVED_DEMOS;
+    if (trailingTimer) {
+      clearTimeout(trailingTimer);
+      trailingTimer = null;
+    }
+    lastBroadcastAt = Date.now();
+    sendStateNow();
+    return { recording: false, trace };
   }
 
   async function getCssViewport(tabId) {
@@ -470,12 +802,30 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         : !ref && POINTER_ACTIONS.has(action) && x !== undefined && y !== undefined
           ? [x, y]
           : null;
+    if (ref && located) {
+      recordDebug({
+        kind: 'hit',
+        tabId,
+        message:
+          warnings.length > 0
+            ? `${ref} @(${x},${y}) warnings: ${warnings.map((w) => `${w.code}:${w.message}`).join('; ')}`
+            : `${ref} @(${x},${y}) reachable`,
+      });
+    }
     if (hitCoords && !cdpInput.getDialog(tabId)) {
       try {
         const hit = await callAgent(tabId, 'hitTestPoint', { x: hitCoords[0], y: hitCoords[1] });
         if (Array.isArray(hit?.warnings) && hit.warnings.length > 0) {
           warnings = hit.warnings;
         }
+        recordDebug({
+          kind: 'hit',
+          tabId,
+          message:
+            warnings.length > 0
+              ? `@(${hitCoords[0]},${hitCoords[1]}) warnings: ${warnings.map((w) => `${w.code}:${w.message}`).join('; ')}`
+              : `@(${hitCoords[0]},${hitCoords[1]}) clean`,
+        });
       } catch {
         // Best effort: unscriptable tabs (e.g. PDF viewer) must still receive raw CDP input.
       }
@@ -483,14 +833,23 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
 
     const withWarnings = (res) => (warnings.length > 0 && res && typeof res === 'object' ? { ...res, warnings } : res);
     const modMask = parseModifierMask(modifiers);
+    const cfg = getEffectiveConfig(tabId);
+    const humanize = cfg.humanize
+      ? {
+          enabled: true,
+          speed: cfg.humanize_speed || 'fast',
+          rng: getRngForTab(tabId, cfg),
+          targetRect: located?.rect || null,
+        }
+      : null;
 
     try {
-      if (action === 'left_click') return withWarnings(await cdpInput.mouseClick(tabId, { x, y, button: 'left', clickCount: 1, modifiers: modMask }));
-      if (action === 'right_click') return withWarnings(await cdpInput.mouseClick(tabId, { x, y, button: 'right', clickCount: 1, modifiers: modMask }));
-      if (action === 'middle_click') return withWarnings(await cdpInput.mouseClick(tabId, { x, y, button: 'middle', clickCount: 1, modifiers: modMask }));
-      if (action === 'double_click') return withWarnings(await cdpInput.mouseClick(tabId, { x, y, button: 'left', clickCount: 2, modifiers: modMask }));
-      if (action === 'triple_click') return withWarnings(await cdpInput.mouseClick(tabId, { x, y, button: 'left', clickCount: 3, modifiers: modMask }));
-      if (action === 'hover') return withWarnings(await cdpInput.mouseHover(tabId, { x, y, modifiers: modMask }));
+      if (action === 'left_click') return withWarnings(await cdpInput.mouseClick(tabId, { x, y, button: 'left', clickCount: 1, modifiers: modMask, humanize }));
+      if (action === 'right_click') return withWarnings(await cdpInput.mouseClick(tabId, { x, y, button: 'right', clickCount: 1, modifiers: modMask, humanize }));
+      if (action === 'middle_click') return withWarnings(await cdpInput.mouseClick(tabId, { x, y, button: 'middle', clickCount: 1, modifiers: modMask, humanize }));
+      if (action === 'double_click') return withWarnings(await cdpInput.mouseClick(tabId, { x, y, button: 'left', clickCount: 2, modifiers: modMask, humanize }));
+      if (action === 'triple_click') return withWarnings(await cdpInput.mouseClick(tabId, { x, y, button: 'left', clickCount: 3, modifiers: modMask, humanize }));
+      if (action === 'hover') return withWarnings(await cdpInput.mouseHover(tabId, { x, y, modifiers: modMask, humanize }));
       if (action === 'left_click_drag') {
         return withWarnings(
           await cdpInput.mouseDrag(tabId, {
@@ -499,13 +858,14 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
             endX: coordinate[0],
             endY: coordinate[1],
             modifiers: modMask,
+            humanize,
           }),
         );
       }
       if (action === 'scroll') {
-        return await cdpInput.scroll(tabId, { x, y, direction: scroll_direction, amount: scroll_amount });
+        return await cdpInput.scroll(tabId, { x, y, direction: scroll_direction, amount: scroll_amount, humanize });
       }
-      if (action === 'type') return await cdpInput.typeText(tabId, text || '');
+      if (action === 'type') return await cdpInput.typeText(tabId, text || '', { humanize });
       if (action === 'key') return await cdpInput.pressKey(tabId, text || 'Enter', modifiers, repeat);
     } catch (err) {
       if (err instanceof DialogOpenedError) {
@@ -540,6 +900,18 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
 
       await permissions.check({ method, params, tabUrl });
 
+      const skipAudit =
+        method === 'debug' ||
+        method === 'debug_timings' ||
+        method === 'get_config' ||
+        method === 'set_config' ||
+        method === 'audit_replay' ||
+        method === 'demo_recorder';
+      const auditingTab =
+        !skipAudit && params.tabId !== undefined && method !== 'tabs_close'
+          ? await ensureTabAuditing(params.tabId)
+          : false;
+
       const isCapture = method === 'computer' && (params.action === 'screenshot' || params.action === 'zoom');
       if (params.tabId !== undefined && method !== 'tabs_close' && !isCapture) {
         void notifyOverlay(params.tabId, `Antigravity · ${method}`);
@@ -573,6 +945,8 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           }
           break;
         case 'tabs_close':
+          tabConfigs.delete(Number(params.tabId));
+          tabRngs.delete(Number(params.tabId));
           await cdpMonitor.stop(params.tabId);
           if (params.detachOnly) {
             await cdpInput.detach(params.tabId);
@@ -775,6 +1149,219 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           result = { found: true, name: match.name, prompt: match.prompt };
           break;
         }
+        case 'get_config': {
+          const tabOverrides = {};
+          for (const [tid, ov] of tabConfigs.entries()) tabOverrides[tid] = { ...ov };
+          result = {
+            defaultConfig: { ...defaultConfig },
+            tabOverrides,
+            ...(params.tabId !== undefined && params.tabId !== null
+              ? { effectiveConfig: getEffectiveConfig(params.tabId) }
+              : {}),
+            catalog: CONFIG_CATALOG,
+          };
+          break;
+        }
+        case 'set_config': {
+          const key = String(params.key ?? '').trim();
+          const validated = validateConfigEntry(key, params.value);
+          const hasTab = params.tabId !== undefined && params.tabId !== null;
+          if (hasTab) {
+            const tid = Number(params.tabId);
+            const existing = { ...(tabConfigs.get(tid) || {}) };
+            if (validated === null && key !== 'humanize_seed') {
+              delete existing[key];
+            } else if (validated === null && key === 'humanize_seed') {
+              // On per-tab scope, null clears the override back to global default unless explicitly clearing seed
+              delete existing[key];
+              tabRngs.delete(tid);
+            } else {
+              existing[key] = validated;
+              if (key === 'humanize_seed') tabRngs.set(tid, createRng(validated));
+            }
+            if (Object.keys(existing).length === 0) tabConfigs.delete(tid);
+            else tabConfigs.set(tid, existing);
+          } else {
+            defaultConfig = {
+              ...defaultConfig,
+              [key]: validated === null ? CONFIG_CATALOG[key].default : validated,
+            };
+            if (key === 'humanize_seed') {
+              globalRng = createRng(defaultConfig.humanize_seed);
+            }
+            await storage?.set?.({ automationConfig: defaultConfig });
+            broadcastState();
+          }
+          result = {
+            key,
+            value: hasTab ? getEffectiveConfig(params.tabId)[key] : defaultConfig[key],
+            scope: hasTab ? 'tab' : 'global',
+            effectiveConfig: getEffectiveConfig(params.tabId),
+          };
+          break;
+        }
+        case 'debug': {
+          const now = Date.now();
+          const filterKind = typeof params.kind === 'string' && params.kind ? params.kind : null;
+          const filterTabId = params.tabId !== undefined && params.tabId !== null ? Number(params.tabId) : null;
+          const sinceCutoff =
+            typeof params.since_ms === 'number' && Number.isFinite(params.since_ms) && params.since_ms >= 0
+              ? now - params.since_ms
+              : null;
+          let matcher = null;
+          let filterWarning;
+          if (typeof params.filter === 'string' && params.filter.length > 0) {
+            try {
+              const re = new RegExp(params.filter, 'i');
+              matcher = (s) => re.test(s);
+            } catch (reErr) {
+              const needle = params.filter.toLowerCase();
+              matcher = (s) => s.toLowerCase().includes(needle);
+              filterWarning = `Invalid regex "${params.filter}" (${reErr.message}); matched as plain substring.`;
+            }
+          }
+          const limit = Math.min(1000, Math.max(1, Math.floor(Number(params.limit) || 100)));
+          const totalInBuffer = debugLog.length;
+          const droppedCount = debugDropped;
+          const matchedRows = debugLog.filter((e) => {
+            if (filterKind && e.kind !== filterKind) return false;
+            if (filterTabId !== null && e.tabId !== filterTabId) return false;
+            if (sinceCutoff !== null && e.ts < sinceCutoff) return false;
+            if (matcher && !matcher(`${e.kind} ${e.message}`)) return false;
+            return true;
+          });
+          const events = matchedRows.slice(-limit);
+          if (params.clear === true) {
+            debugLog.length = 0;
+            debugDropped = 0;
+          }
+          result = {
+            count: events.length,
+            matched: matchedRows.length,
+            totalInBuffer,
+            droppedCount,
+            bufferMax: DEBUG_MAX,
+            bootedAt: debugBootedAt,
+            uptimeMs: now - debugBootedAt,
+            ...(filterWarning ? { filterWarning } : {}),
+            events,
+            runtime: {
+              connectionStatus,
+              wsPort,
+              pairingConfigured: Boolean(pairingKey),
+              stoppedByUser,
+              permissionMode: permissions.mode,
+              attachedTabs: cdpInput._attachedTabs.size,
+              pinnedTabs: cdpInput._pinnedTabs.size,
+              isBrave: cdpInput._isBrave,
+            },
+          };
+          break;
+        }
+        case 'audit_replay': {
+          const act = String(params.action || 'status');
+          if (act === 'status') {
+            result = {
+              sessionId: auditSession.sessionId,
+              startedAt: auditSession.startedAt,
+              auditModeDefault: defaultConfig.audit_mode,
+              activeTabCount: auditSession.activeTabs.size,
+              actionCount: auditSession.actions.length,
+              segmentCount: auditSession.segments.length,
+              approxChars: auditSession.chars,
+              truncated: auditSession.truncated,
+            };
+          } else if (act === 'get' || act === 'export') {
+            for (const tid of [...auditSession.activeTabs]) {
+              await flushTabAuditSegment(tid, { refreshSnapshot: false, captureKeyframe: false });
+            }
+            result = {
+              sessionId: auditSession.sessionId,
+              startedAt: auditSession.startedAt,
+              exportedAt: Date.now(),
+              truncated: auditSession.truncated,
+              actions: auditSession.actions,
+              segments: auditSession.segments,
+            };
+          } else if (act === 'clear') {
+            for (const tid of [...auditSession.activeTabs]) {
+              await callRecorder(tid, 'stopAudit', {}).catch(() => {});
+            }
+            auditSession = createEmptyAuditSession();
+            result = { cleared: true, sessionId: auditSession.sessionId };
+          } else {
+            throw new Error(`Unknown audit_replay action: ${act}`);
+          }
+          break;
+        }
+        case 'demo_recorder': {
+          const act = String(params.action || 'status');
+          if (act === 'start') {
+            result = await startDemoRecording({ title: params.title, notes: params.notes });
+          } else if (act === 'annotate') {
+            result = annotateDemoRecording({
+              text: params.text,
+              source: params.source,
+              recordingId: params.recordingId,
+            });
+          } else if (act === 'stop') {
+            result = await stopDemoRecording();
+          } else if (act === 'status') {
+            result = {
+              recording: Boolean(activeDemo),
+              activeRecordingId: activeDemo?.id ?? null,
+              activeTitle: activeDemo?.title ?? null,
+              startedAt: activeDemo?.startedAt ?? null,
+              behaviorCount: activeDemo?.behavior.length ?? 0,
+              narrationCount: activeDemo?.narration.length ?? 0,
+              savedCount: savedDemos.length,
+            };
+          } else if (act === 'list') {
+            result = {
+              recording: Boolean(activeDemo),
+              activeRecordingId: activeDemo?.id ?? null,
+              count: savedDemos.length,
+              recordings: savedDemos.map((d) => ({
+                id: d.id,
+                title: d.title,
+                startedAt: d.startedAt,
+                stoppedAt: d.stoppedAt,
+                durationMs: d.durationMs,
+                truncated: d.truncated,
+                counts: {
+                  behavior: d.behavior.length,
+                  cursor: d.cursor.length,
+                  frames: d.frames.length,
+                  narration: d.narration.length,
+                },
+              })),
+            };
+          } else if (act === 'get' || act === 'export') {
+            const target = params.recordingId
+              ? savedDemos.find((d) => d.id === params.recordingId)
+              : savedDemos[0];
+            if (!target) {
+              throw new Error(
+                params.recordingId
+                  ? `Demo recording "${params.recordingId}" not found`
+                  : 'No saved demo recordings available. Start and stop a recording first.',
+              );
+            }
+            result = { trace: target };
+          } else if (act === 'clear') {
+            if (activeDemo) {
+              await stopDemoRecording().catch(() => {
+                activeDemo = null;
+              });
+            }
+            savedDemos.length = 0;
+            broadcastState();
+            result = { cleared: true };
+          } else {
+            throw new Error(`Unknown demo_recorder action: ${act}`);
+          }
+          break;
+        }
         case 'debug_timings': {
           const filterTabId = params.tabId;
           const limit = Math.min(50, Math.max(1, Math.floor(Number(params.limit) || 50)));
@@ -804,7 +1391,32 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           throw new Error(`Unsupported command: ${method}`);
       }
 
-      logActivity({ method, tabId: params.tabId ?? null, status: 'ok', durationMs: Date.now() - started });
+      const durationMs = Date.now() - started;
+      if (auditingTab) {
+        recordAuditAction({
+          ts: started,
+          tabId: Number(params.tabId),
+          method,
+          ...(params.action ? { action: params.action } : {}),
+          status: 'ok',
+          durationMs,
+        });
+        const mutating = ['navigate', 'form_input', 'computer', 'javascript_tool', 'upload_image', 'handle_dialog'].includes(method);
+        await flushTabAuditSegment(params.tabId, {
+          refreshSnapshot: method === 'navigate',
+          captureKeyframe: mutating && !isCapture,
+        });
+      }
+      if (method !== 'debug' && method !== 'debug_timings') {
+        logActivity({ method, tabId: params.tabId ?? null, status: 'ok', durationMs });
+        const sub = method === 'computer' && params.action ? `:${params.action}` : '';
+        recordDebug({
+          kind: 'tool',
+          tabId: params.tabId ?? null,
+          durationMs,
+          message: `${method}${sub} ok`,
+        });
+      }
       return result;
     } catch (err) {
       if (method === 'upload_image') {
@@ -816,13 +1428,23 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           }
         }
       }
+      const durationMs = Date.now() - started;
       logActivity({
         method,
         tabId: params.tabId ?? null,
         status: 'error',
         error: err.message,
-        durationMs: Date.now() - started,
+        durationMs,
       });
+      if (method !== 'debug' && method !== 'debug_timings') {
+        const sub = method === 'computer' && params.action ? `:${params.action}` : '';
+        recordDebug({
+          kind: 'tool',
+          tabId: params.tabId ?? null,
+          durationMs,
+          message: `${method}${sub} ERROR: ${err.message}`,
+        });
+      }
       throw err;
     }
   }
@@ -895,9 +1517,11 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         const port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
         nativePort = port;
         connectionStatus = 'connecting-native';
+        recordDebug({ kind: 'port', message: 'native connecting' });
         let established = false;
         const timer = setTimeout(() => {
           if (nativePort === port && !established) {
+            recordDebug({ kind: 'port', message: 'native connect timeout -> ws fallback' });
             resetTransport();
             connectWebSocketFallback();
           }
@@ -909,6 +1533,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
             reconnectAttempts = 0;
             clearTimeout(timer);
             connectionStatus = 'connected-native';
+            recordDebug({ kind: 'port', message: 'native connected' });
             broadcastState();
           }
           void onIncomingBridgeMessage(msg);
@@ -918,6 +1543,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           if (nativePort !== port) return;
           nativePort = null;
           connectionStatus = 'disconnected';
+          recordDebug({ kind: 'port', message: 'native disconnected' });
           broadcastState();
           connectWebSocketFallback();
           if (established && !wsSocket && !reconnectTimer) {
@@ -993,6 +1619,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           authenticated = true;
           wsAuthenticated = true;
           connectionStatus = 'connected-ws';
+          recordDebug({ kind: 'port', message: `ws authenticated on port ${wsPort}` });
           ws.send(
             JSON.stringify({
               type: 'hello',
@@ -1012,6 +1639,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       };
 
       connectionStatus = 'authenticating-ws';
+      recordDebug({ kind: 'port', message: `ws connecting on port ${wsPort}` });
       ws.onopen = () => {
         broadcastState();
       };
@@ -1034,6 +1662,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         wsSocket = null;
         wsAuthenticated = false;
         connectionStatus = 'disconnected';
+        recordDebug({ kind: 'port', message: 'ws disconnected' });
         broadcastState();
       };
       ws.onerror = () => {
@@ -1073,10 +1702,25 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     await permissions.load();
     const latch = (await latchStorage?.get?.(['stoppedByUser'])) || {};
     if (latch.stoppedByUser === true) stoppedByUser = true;
-    const stored = (await storage?.get?.(['wsPort', 'shortcuts', 'pairingKey', 'browserId'])) || {};
+    const stored = (await storage?.get?.(['wsPort', 'shortcuts', 'pairingKey', 'browserId', 'automationConfig'])) || {};
     if (stored.wsPort) wsPort = Number(stored.wsPort);
     if (isValidPairingKey(stored.pairingKey)) pairingKey = stored.pairingKey;
     if (Array.isArray(stored.shortcuts)) shortcuts = stored.shortcuts;
+    if (stored.automationConfig && typeof stored.automationConfig === 'object') {
+      const next = getDefaultConfig();
+      for (const [k, v] of Object.entries(stored.automationConfig)) {
+        if (k in CONFIG_CATALOG) {
+          try {
+            const valid = validateConfigEntry(k, v);
+            next[k] = valid === null ? CONFIG_CATALOG[k].default : valid;
+          } catch {
+            // ignore stale invalid values
+          }
+        }
+      }
+      defaultConfig = next;
+      globalRng = createRng(defaultConfig.humanize_seed);
+    }
     if (typeof stored.browserId === 'string' && stored.browserId) {
       browserId = stored.browserId;
     } else {
@@ -1084,8 +1728,37 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       await storage?.set?.({ browserId });
     }
 
+    chrome.tabs?.onRemoved?.addListener?.((tabId) => {
+      tabConfigs.delete(tabId);
+      tabRngs.delete(tabId);
+      auditSession.activeTabs.delete(tabId);
+      auditSession.lastFrameAtByTab.delete(tabId);
+      activeDemo?.tabs.delete(tabId);
+    });
+
     // Tab dragged out of the Antigravity group by the user -> release the debugger.
-    chrome.tabs?.onUpdated?.addListener?.((tabId, changeInfo) => {
+    // Also re-arm demo recorder across navigations inside managed tabs.
+    chrome.tabs?.onUpdated?.addListener?.((tabId, changeInfo, tab) => {
+      if (activeDemo && changeInfo?.status === 'complete') {
+        void tabManager
+          .ensureManagedTab(tabId)
+          .then(async (managed) => {
+            if (!activeDemo) return;
+            const url = managed?.url || tab?.url || '';
+            if (url && /^https?:\/\//i.test(url)) {
+              ingestDemoBatch(
+                tabId,
+                {
+                  behavior: [{ ts: Date.now(), type: 'navigate', url, title: managed?.title || tab?.title || '' }],
+                  cursor: [],
+                },
+                { captureFrame: true },
+              );
+              await callRecorder(tabId, 'startDemo', {}).catch(() => {});
+            }
+          })
+          .catch(() => {});
+      }
       if (changeInfo?.groupId === undefined) return;
       if (!cdpMonitor.isMonitoring(tabId) && !cdpInput._attachedTabs.has(tabId)) return;
       void tabManager
@@ -1111,10 +1784,25 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
 
     chrome.runtime?.onMessage?.addListener?.((msg, sender, sendResponse) => {
       // Control messages are only accepted from our own extension pages (side panel).
-      // Content scripts (sender.tab set) may only trigger the overlay's Stop button,
-      // which can never grant or widen anything.
+      // Content scripts (sender.tab set) may only trigger the overlay's Stop button
+      // or push demo recorder batches while activeDemo is running on a managed tab.
       if (sender?.id !== chrome.runtime.id) return false;
-      if (sender?.tab && msg?.type !== 'agy:user-stop') return false;
+      if (sender?.tab) {
+        if (msg?.type === 'agy:recorder-events') {
+          const senderTabId = sender.tab.id;
+          if (!activeDemo || typeof senderTabId !== 'number') return false;
+          void tabManager
+            .ensureManagedTab(senderTabId)
+            .then(() => {
+              if (activeDemo && msg.kind === 'demo') {
+                ingestDemoBatch(senderTabId, msg, { captureFrame: true });
+              }
+            })
+            .catch(() => {});
+          return false;
+        }
+        if (msg?.type !== 'agy:user-stop') return false;
+      }
       (async () => {
         switch (msg?.type) {
           case 'agy:get-state':
@@ -1123,6 +1811,10 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
             const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
             if (!active) throw new Error('No active tab found');
             await tabManager.attachTab(active.id);
+            if (activeDemo) {
+              activeDemo.tabs.add(active.id);
+              await callRecorder(active.id, 'startDemo', {}).catch(() => {});
+            }
             return { ok: true, tabId: active.id };
           }
           case 'agy:detach-tab':
@@ -1141,6 +1833,12 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
             await storage?.set?.({ shortcuts });
             broadcastState();
             return { ok: true };
+          case 'agy:demo-start':
+            return { ok: true, ...(await startDemoRecording({ title: msg.title, notes: msg.notes })) };
+          case 'agy:demo-stop':
+            return { ok: true, ...(await stopDemoRecording()) };
+          case 'agy:demo-annotate':
+            return { ok: true, ...annotateDemoRecording({ text: msg.text, source: msg.source }) };
           case 'agy:set-port':
             {
               const port = Number(msg.wsPort);
