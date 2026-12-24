@@ -117,11 +117,21 @@ export async function main() {
   try {
     const out = await runSessionStartHook();
     process.stdout.write(JSON.stringify(out) + '\n');
-  } catch {
+  } catch (err) {
+    console.error(String(err));
     process.stdout.write('{}\n');
   }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+function isMainModule(metaUrl) {
+  if (!process.argv[1]) return false;
+  try {
+    return metaUrl === pathToFileURL(process.argv[1]).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule(import.meta.url)) {
   await main();
 }

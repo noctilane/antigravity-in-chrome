@@ -27,6 +27,8 @@ jobs:
             node-version: '22'
           - os: macos-latest
             node-version: '22'
+          - os: windows-latest
+            node-version: '22'
     steps:
       - name: Checkout
         uses: actions/checkout@v4

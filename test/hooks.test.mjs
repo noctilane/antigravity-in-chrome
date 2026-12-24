@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { exec, execFile } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -16,14 +16,15 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 
 // Hook commands must be anchored to PLUGIN_ROOT via Node (never a relative cwd path, and
-// never shell-specific ${VAR}/%VAR% syntax that breaks on Windows cmd /c or Unix sh -c).
+// supporting both env.PLUGIN_ROOT and host-substituted "${PLUGIN_ROOT}" arg across Unix/Windows).
 function hookScriptPath(command) {
-  const m = /^node --input-type=commonjs -e "([^"]+)"$/.exec(command);
-  assert.ok(m, `Hook command must use cross-platform node --input-type=commonjs -e launcher: ${command}`);
+  const m = /^node --input-type=commonjs -e "([^"]+)" "\$\{PLUGIN_ROOT\}"$/.exec(command);
+  assert.ok(m, `Hook command must use cross-platform node --input-type=commonjs -e launcher with "\${PLUGIN_ROOT}" arg: ${command}`);
   const body = m[1];
   assert.ok(!/[$%`\\!]/.test(body), `Hook command body must not contain shell-dependent chars ($ % \` \\ !): ${body}`);
-  assert.ok(body.includes('process.env.PLUGIN_ROOT'), `Hook command must read process.env.PLUGIN_ROOT: ${body}`);
+  assert.ok(body.includes('process.env.PLUGIN_ROOT||process.argv[1]'), `Hook command must read env.PLUGIN_ROOT or argv[1]: ${body}`);
   assert.ok(body.includes('isAbsolute('), `Hook command must reject relative PLUGIN_ROOT values: ${body}`);
+  assert.ok(body.includes('console.error('), `Hook command must write failure diagnostics to stderr: ${body}`);
   const scriptMatch = /p\.join\(r,'scripts','hooks','([a-z-]+\.mjs)'\)/.exec(body);
   assert.ok(scriptMatch, `Hook command must load scripts/hooks/<name>.mjs via path.join: ${body}`);
   return `scripts/hooks/${scriptMatch[1]}`;
@@ -488,7 +489,7 @@ test('Stop guard state follows what the browser reports: stopped demos, closed t
   assert.equal(tracker.hasActiveState(), false);
 });
 
-test('hooks.json commands execute verbatim via OS shell using PLUGIN_ROOT, handle spaces, and ignore decoy cwd scripts', async () => {
+test('hooks.json commands execute verbatim via OS shell using PLUGIN_ROOT (env or substituted arg), log stderr on failure, ignore decoy cwd, and survive deleted cwd', async () => {
   const hooksJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'hooks.json'), 'utf8'));
   const sessionCmd = hooksJson['chrome-bridge-status'].SessionStart[0].command;
   const stopCmd = hooksJson['chrome-cleanup-guard'].Stop[0].command;
@@ -496,29 +497,29 @@ test('hooks.json commands execute verbatim via OS shell using PLUGIN_ROOT, handl
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hook-shell-'));
   const decoyCwd = path.join(tmpDir, 'untrusted workspace');
+  const emptyPluginRoot = path.join(tmpDir, 'broken plugin root');
   const spacedPluginLink = path.join(tmpDir, 'my plugin root');
   const markerBase = path.join(tmpDir, 'active-browser-state.json');
   const tracker = new SessionStateTracker({ stateFilePath: markerBase, persist: true });
 
   const runShellCommand = (command, stdinPayload, { cwd, env = {} }) =>
     new Promise((resolve, reject) => {
-      const shellBin = process.platform === 'win32' ? 'cmd.exe' : 'sh';
-      const shellArgs = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-c', command];
       const mergedEnv = { ...process.env, ...env };
       if (env.PLUGIN_ROOT === undefined) delete mergedEnv.PLUGIN_ROOT;
-      const child = execFile(
-        shellBin,
-        shellArgs,
+      // exec() uses /bin/sh -c on Unix and cmd.exe /d /s /c with verbatim args on Windows,
+      // matching how Antigravity runs hook commands without Node escaping quotes in cmd.exe.
+      const child = exec(
+        command,
         { cwd, env: mergedEnv, encoding: 'utf8', timeout: 5000 },
-        (err, stdout) => {
+        (err, stdout, stderr) => {
           if (err) {
-            reject(err);
+            reject(new Error(`${err.message}\nstdout: ${stdout}\nstderr: ${stderr}`));
             return;
           }
           try {
-            resolve(JSON.parse(stdout.trim()));
+            resolve({ out: JSON.parse(stdout.trim()), stderr: String(stderr || '') });
           } catch (parseErr) {
-            reject(parseErr);
+            reject(new Error(`${parseErr.message}\nstdout: ${stdout}\nstderr: ${stderr}`));
           }
         },
       );
@@ -528,6 +529,7 @@ test('hooks.json commands execute verbatim via OS shell using PLUGIN_ROOT, handl
   try {
     // Plant decoy scripts in an untrusted workspace directory that would loudly fail if executed
     fs.mkdirSync(path.join(decoyCwd, 'scripts', 'hooks'), { recursive: true });
+    fs.mkdirSync(emptyPluginRoot, { recursive: true });
     for (const file of ['session-start.mjs', 'stop-guard.mjs', 'prod-domain-guard.mjs']) {
       fs.writeFileSync(
         path.join(decoyCwd, 'scripts', 'hooks', file),
@@ -536,35 +538,55 @@ test('hooks.json commands execute verbatim via OS shell using PLUGIN_ROOT, handl
     }
     fs.symlinkSync(REPO_ROOT, spacedPluginLink, process.platform === 'win32' ? 'junction' : 'dir');
 
-    // 1. Unset or relative PLUGIN_ROOT fails open ({}) and never executes decoy scripts in cwd
+    // 1. Unset or relative PLUGIN_ROOT fails open ({}), logs diagnostic to stderr, and never executes decoy scripts
     for (const badRoot of [undefined, '', '.', './scripts']) {
-      const out = await runShellCommand(
+      const { out, stderr } = await runShellCommand(
         prodCmd,
         { toolCall: { name: 'navigate', args: { url: 'https://prod.example.com' } } },
         { cwd: decoyCwd, env: { PLUGIN_ROOT: badRoot, AGY_CHROME_CONFIRM_DOMAINS: 'prod.example.com' } },
       );
       assert.deepEqual(out, {}, `Expected fail-open {} for PLUGIN_ROOT=${String(badRoot)}`);
+      assert.match(stderr, /PLUGIN_ROOT/, `Expected stderr diagnostic for PLUGIN_ROOT=${String(badRoot)}`);
     }
 
-    // 2. Valid PLUGIN_ROOT containing spaces runs the real plugin hooks even from decoyCwd
-    const prodOut = await runShellCommand(
+    // 2. Broken plugin install (missing hook script) fails open ({}) AND logs import error to stderr
+    const broken = await runShellCommand(
+      prodCmd,
+      { toolCall: { name: 'navigate', args: { url: 'https://prod.example.com' } } },
+      { cwd: decoyCwd, env: { PLUGIN_ROOT: emptyPluginRoot, AGY_CHROME_CONFIRM_DOMAINS: 'prod.example.com' } },
+    );
+    assert.deepEqual(broken.out, {});
+    assert.ok(broken.stderr.trim().length > 0, 'Expected stderr error message when hook module is missing');
+
+    // 3. String-substitution-only host (no PLUGIN_ROOT env var, only ${PLUGIN_ROOT} substituted in command string)
+    const substitutedProdCmd = prodCmd.replaceAll('${PLUGIN_ROOT}', spacedPluginLink);
+    const subRes = await runShellCommand(
+      substitutedProdCmd,
+      { toolCall: { name: 'antigravity_in_chrome_navigate', args: { url: 'https://prod.example.com/sub' } } },
+      { cwd: decoyCwd, env: { PLUGIN_ROOT: undefined, AGY_CHROME_CONFIRM_DOMAINS: 'prod.example.com' } },
+    );
+    assert.equal(subRes.out.decision, 'force_ask');
+    assert.match(subRes.out.reason, /prod\.example\.com/);
+
+    // 4. Env-var host with spaces in PLUGIN_ROOT runs all 3 real hooks even from decoyCwd
+    const prodRes = await runShellCommand(
       prodCmd,
       { toolCall: { name: 'antigravity_in_chrome_navigate', args: { url: 'https://prod.example.com/pay' } } },
       { cwd: decoyCwd, env: { PLUGIN_ROOT: spacedPluginLink, AGY_CHROME_CONFIRM_DOMAINS: 'prod.example.com' } },
     );
-    assert.equal(prodOut.decision, 'force_ask');
-    assert.match(prodOut.reason, /prod\.example\.com/);
+    assert.equal(prodRes.out.decision, 'force_ask');
+    assert.match(prodRes.out.reason, /prod\.example\.com/);
 
     tracker.recordToolResult('emulate', { tabId: 33, width: 390, height: 844 });
-    const stopOut = await runShellCommand(
+    const stopRes = await runShellCommand(
       stopCmd,
       { terminationReason: 'NO_TOOL_CALL', continuationActive: false },
       { cwd: decoyCwd, env: { PLUGIN_ROOT: spacedPluginLink, AGY_CHROME_SESSION_STATE: markerBase } },
     );
-    assert.equal(stopOut.decision, 'continue');
-    assert.match(stopOut.reason, /33/);
+    assert.equal(stopRes.out.decision, 'continue');
+    assert.match(stopRes.out.reason, /33/);
 
-    const startOut = await runShellCommand(
+    const startRes = await runShellCommand(
       sessionCmd,
       { conversationId: 'c-shell', hookEventName: 'SessionStart' },
       {
@@ -572,7 +594,21 @@ test('hooks.json commands execute verbatim via OS shell using PLUGIN_ROOT, handl
         env: { PLUGIN_ROOT: spacedPluginLink, AGY_CHROME_BRIDGE_STATE: path.join(tmpDir, 'missing.json') },
       },
     );
-    assert.deepEqual(startOut, {});
+    assert.deepEqual(startRes.out, {});
+
+    // 5. Deleted working directory (POSIX): hook modules must not crash on pathToFileURL('') -> ENOENT uv_cwd
+    if (process.platform !== 'win32') {
+      const deletedDir = path.join(tmpDir, 'vanished-cwd');
+      fs.mkdirSync(deletedDir);
+      const deletedCwdCmd = `cd "${deletedDir}" && rmdir "${deletedDir}" && ${prodCmd}`;
+      const deletedRes = await runShellCommand(
+        deletedCwdCmd,
+        { toolCall: { name: 'antigravity_in_chrome_navigate', args: { url: 'https://prod.example.com/gone' } } },
+        { cwd: tmpDir, env: { PLUGIN_ROOT: spacedPluginLink, AGY_CHROME_CONFIRM_DOMAINS: 'prod.example.com' } },
+      );
+      assert.equal(deletedRes.out.decision, 'force_ask');
+      assert.match(deletedRes.out.reason, /prod\.example\.com/);
+    }
   } finally {
     tracker.clear();
     fs.rmSync(tmpDir, { recursive: true, force: true });

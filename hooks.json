@@ -4,7 +4,7 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "node --input-type=commonjs -e \"const p=require('node:path'),r=process.env.PLUGIN_ROOT;r&&p.isAbsolute(r)?import(require('node:url').pathToFileURL(p.join(r,'scripts','hooks','session-start.mjs')).href).then(m=>m.main()).catch(()=>console.log('{}')):console.log('{}')\"",
+        "command": "node --input-type=commonjs -e \"const p=require('node:path'),r=process.env.PLUGIN_ROOT||process.argv[1];if(r&&p.isAbsolute(r)){import(require('node:url').pathToFileURL(p.join(r,'scripts','hooks','session-start.mjs')).href).then(m=>m.main()).catch(e=>{console.error(String(e));console.log('{}')})}else{console.error('antigravity-in-chrome hook: PLUGIN_ROOT is not set to an absolute path');console.log('{}')}\" \"${PLUGIN_ROOT}\"",
         "timeout": 3
       }
     ]
@@ -14,7 +14,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "node --input-type=commonjs -e \"const p=require('node:path'),r=process.env.PLUGIN_ROOT;r&&p.isAbsolute(r)?import(require('node:url').pathToFileURL(p.join(r,'scripts','hooks','stop-guard.mjs')).href).then(m=>m.main()).catch(()=>console.log('{}')):console.log('{}')\"",
+        "command": "node --input-type=commonjs -e \"const p=require('node:path'),r=process.env.PLUGIN_ROOT||process.argv[1];if(r&&p.isAbsolute(r)){import(require('node:url').pathToFileURL(p.join(r,'scripts','hooks','stop-guard.mjs')).href).then(m=>m.main()).catch(e=>{console.error(String(e));console.log('{}')})}else{console.error('antigravity-in-chrome hook: PLUGIN_ROOT is not set to an absolute path');console.log('{}')}\" \"${PLUGIN_ROOT}\"",
         "timeout": 3
       }
     ]
@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node --input-type=commonjs -e \"const p=require('node:path'),r=process.env.PLUGIN_ROOT;r&&p.isAbsolute(r)?import(require('node:url').pathToFileURL(p.join(r,'scripts','hooks','prod-domain-guard.mjs')).href).then(m=>m.main()).catch(()=>console.log('{}')):console.log('{}')\"",
+            "command": "node --input-type=commonjs -e \"const p=require('node:path'),r=process.env.PLUGIN_ROOT||process.argv[1];if(r&&p.isAbsolute(r)){import(require('node:url').pathToFileURL(p.join(r,'scripts','hooks','prod-domain-guard.mjs')).href).then(m=>m.main()).catch(e=>{console.error(String(e));console.log('{}')})}else{console.error('antigravity-in-chrome hook: PLUGIN_ROOT is not set to an absolute path');console.log('{}')}\" \"${PLUGIN_ROOT}\"",
             "timeout": 3
           }
         ]
