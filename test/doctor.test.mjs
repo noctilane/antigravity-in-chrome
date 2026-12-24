@@ -26,10 +26,11 @@ test('runDoctor reports healthy setup with live BridgeHub and connected extensio
   let nativeBridge;
   try {
     installHost({
-      platform: 'linux',
+      platform: process.platform,
       homeDir: tmpHome,
       targetDirs: [hostDir],
       wrapperDir: path.join(bridgeDir, 'bin'),
+      execFn: () => {},
     });
     installAntigravityPlugin({ pluginsRoot });
     const pairingKey = loadOrCreatePairingKey(pairingKeyPath);
@@ -62,7 +63,7 @@ test('runDoctor reports healthy setup with live BridgeHub and connected extensio
 
     const report = await runDoctor({
       homeDir: tmpHome,
-      platform: 'linux',
+      platform: process.platform,
       nodeVersion: '22.10.0',
       hostDirs: [hostDir],
       pluginsRoot,

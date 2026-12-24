@@ -60,7 +60,7 @@ function runHookProcess(relScript, stdinPayload, env = {}) {
 test('Antigravity subagents (agents/*.md) and hooks.json conform to official schema', () => {
   const agentFiles = ['chrome-operator.md', 'chrome-qa.md'];
   for (const file of agentFiles) {
-    const raw = fs.readFileSync(path.join(REPO_ROOT, 'agents', file), 'utf8');
+    const raw = fs.readFileSync(path.join(REPO_ROOT, 'agents', file), 'utf8').replace(/\r\n/g, '\n');
     const match = raw.match(/^---\n([\s\S]*?)\n---\n/);
     assert.ok(match, `Missing YAML frontmatter in agents/${file}`);
     const fm = match[1];

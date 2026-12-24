@@ -13,6 +13,7 @@ import {
   PLUGIN_ROOT,
   readFileNoFollow,
   resolveUploadRoots,
+  writeFileNoFollow,
 } from '../src/mcp/upload-scope.mjs';
 
 function makeProject() {
@@ -45,12 +46,20 @@ test('upload_image paths are confined to the project directory', () => {
   assert.ok(assertWritablePathInsideRoots(path.join(project, '..demo.gif'), roots));
 });
 
-test('readFileNoFollow enforces the size cap and refuses symlinks', () => {
-  const { project } = makeProject();
+test('readFileNoFollow and writeFileNoFollow enforce size cap and refuse symlinks', () => {
+  const { project, outside } = makeProject();
   const file = path.join(project, 'assets', 'logo.png');
+  const link = path.join(project, 'assets', 'link.png');
   assert.equal(readFileNoFollow(file).toString(), 'png');
   assert.throws(() => readFileNoFollow(file, { maxBytes: 2 }), /too large/);
-  assert.throws(() => readFileNoFollow(path.join(project, 'assets', 'link.png')), /ELOOP|symbolic|Not a regular/i);
+  assert.throws(() => readFileNoFollow(link), /ELOOP|symbolic|Not a regular/i);
+
+  assert.throws(() => writeFileNoFollow(link, Buffer.from('pwn')), /ELOOP|symbolic/i);
+  assert.equal(fs.readFileSync(path.join(outside, 'id_rsa'), 'utf8'), 'key');
+  const out = path.join(project, 'assets', 'written.txt');
+  writeFileNoFollow(out, Buffer.from('first-longer-content'));
+  writeFileNoFollow(out, Buffer.from('short'));
+  assert.equal(fs.readFileSync(out, 'utf8'), 'short');
 });
 
 test('gif export destinations are confined to the project directory and .gif files', () => {

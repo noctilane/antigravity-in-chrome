@@ -47,13 +47,13 @@ export function getDefaultIpcSocketPath(baseDir, { platform = process.platform, 
     const sanitized = String(rawUser).replace(/[^a-zA-Z0-9._-]/g, '_') || 'user';
     return `\\\\.\\pipe\\antigravity-in-chrome-${sanitized}`;
   }
-  const legacy = path.join(os.tmpdir(), `agy-chrome-${process.getuid?.() ?? 'user'}.sock`);
+  const legacy = path.posix.join(os.tmpdir().replace(/\\/g, '/'), `agy-chrome-${process.getuid?.() ?? 'user'}.sock`);
   // macOS tmpdir is already a per-user 0700 directory. On Linux /tmp is shared, so prefer a
   // private 0700 directory to avoid the window between listen() and chmod().
   if (platform !== 'linux') return legacy;
   const candidates = [
-    env.XDG_RUNTIME_DIR ? path.join(env.XDG_RUNTIME_DIR, 'antigravity-in-chrome', 'hub.sock') : null,
-    path.join(baseDir, 'hub.sock'),
+    env.XDG_RUNTIME_DIR ? path.posix.join(env.XDG_RUNTIME_DIR, 'antigravity-in-chrome', 'hub.sock') : null,
+    path.posix.join(baseDir, 'hub.sock'),
   ].filter(Boolean);
   return candidates.find((p) => Buffer.byteLength(p) <= MAX_SOCKET_PATH) ?? legacy;
 }

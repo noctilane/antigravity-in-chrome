@@ -83,10 +83,36 @@ export function assertFileInsideRoots(filePath, roots) {
   return real;
 }
 
+function rejectIfSymlink(realPath, { allowMissing = false } = {}) {
+  try {
+    const lst = fs.lstatSync(realPath, { bigint: true });
+    if (lst.isSymbolicLink()) {
+      const err = new Error(`Refusing to follow symbolic link: ${realPath}`);
+      err.code = 'ELOOP';
+      throw err;
+    }
+    return lst;
+  } catch (err) {
+    if (allowMissing && err?.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+function assertSameInode(fd, expectedStat, realPath) {
+  const st = fs.fstatSync(fd, { bigint: true });
+  if (st.dev !== expectedStat.dev || st.ino !== expectedStat.ino) {
+    const err = new Error(`Refusing to follow symbolic link swapped at: ${realPath}`);
+    err.code = 'ELOOP';
+    throw err;
+  }
+}
+
 /** Reads a validated path without following a swapped-in symlink, with a size cap. */
 export function readFileNoFollow(realPath, { maxBytes = MAX_UPLOAD_BYTES } = {}) {
+  const preLstat = !O_NOFOLLOW ? rejectIfSymlink(realPath) : null;
   const fd = fs.openSync(realPath, fs.constants.O_RDONLY | O_NOFOLLOW);
   try {
+    if (preLstat) assertSameInode(fd, preLstat, realPath);
     const st = fs.fstatSync(fd);
     if (!st.isFile()) throw new Error(`Not a regular file: ${realPath}`);
     if (st.size > maxBytes) {
@@ -101,13 +127,21 @@ export function readFileNoFollow(realPath, { maxBytes = MAX_UPLOAD_BYTES } = {})
 /** Writes to a validated path, refusing to follow a symlink placed there after validation. */
 export function writeFileNoFollow(realPath, data, { exclusive = false } = {}) {
   fs.mkdirSync(path.dirname(realPath), { recursive: true });
+  const preLstat = !O_NOFOLLOW ? rejectIfSymlink(realPath, { allowMissing: true }) : null;
+  const deferTruncate = !O_NOFOLLOW && !exclusive;
   const flags =
     fs.constants.O_WRONLY |
     fs.constants.O_CREAT |
-    (exclusive ? fs.constants.O_EXCL : fs.constants.O_TRUNC) |
+    (exclusive ? fs.constants.O_EXCL : deferTruncate ? 0 : fs.constants.O_TRUNC) |
     O_NOFOLLOW;
   const fd = fs.openSync(realPath, flags, 0o644);
   try {
+    if (deferTruncate) {
+      const checkStat = preLstat ?? rejectIfSymlink(realPath);
+      assertSameInode(fd, checkStat, realPath);
+      if (!fs.fstatSync(fd).isFile()) throw new Error(`Not a regular file: ${realPath}`);
+      fs.ftruncateSync(fd, 0);
+    }
     fs.writeFileSync(fd, data);
   } finally {
     fs.closeSync(fd);
