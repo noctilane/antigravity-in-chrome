@@ -88,13 +88,27 @@ export function runStopGuardHook(
   };
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+export async function main() {
   const raw = await readStdin();
   try {
     const input = raw.trim() ? JSON.parse(raw) : {};
     const out = runStopGuardHook(input);
     process.stdout.write(JSON.stringify(out) + '\n');
-  } catch {
+  } catch (err) {
+    console.error(String(err));
     process.stdout.write('{}\n');
   }
+}
+
+function isMainModule(metaUrl) {
+  if (!process.argv[1]) return false;
+  try {
+    return metaUrl === pathToFileURL(process.argv[1]).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule(import.meta.url)) {
+  await main();
 }

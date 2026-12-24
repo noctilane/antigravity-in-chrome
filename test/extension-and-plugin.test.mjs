@@ -941,7 +941,9 @@ test('Native Host installer, Plugin installer, and Antigravity manifests conform
       assert.ok(knownTools.has(toolName), `Unknown eager tool in mcp_config.json: ${toolName}`);
     }
 
-    const skillMd = fs.readFileSync(path.join(REPO_ROOT, 'skills', 'antigravity-in-chrome', 'SKILL.md'), 'utf8');
+    const skillMd = fs
+      .readFileSync(path.join(REPO_ROOT, 'skills', 'antigravity-in-chrome', 'SKILL.md'), 'utf8')
+      .replace(/\r\n/g, '\n');
     assert.match(skillMd, /^---\nname: antigravity-in-chrome\ndescription:/);
 
     const extManifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'extension', 'manifest.json'), 'utf8'));

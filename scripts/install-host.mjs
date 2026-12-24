@@ -41,7 +41,7 @@ export function getBrowserNativeHostDirs(
   if (platform === 'win32') {
     const base =
       localAppData ||
-      (platform === process.platform && process.env.LOCALAPPDATA) ||
+      (homeDir === os.homedir() && platform === process.platform && process.env.LOCALAPPDATA) ||
       path.join(homeDir, 'AppData', 'Local');
     return [path.join(base, 'antigravity-in-chrome', 'NativeMessagingHosts')];
   }
