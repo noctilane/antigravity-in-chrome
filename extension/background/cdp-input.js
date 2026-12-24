@@ -182,6 +182,7 @@ export class CdpInputController {
     this._attaching = new Map(); // tabId -> in-flight attach promise
     this._pinnedTabs = new Map(); // tabId -> Set<owner> kept attached (no idle detach)
     this._emulatedMedia = new Map(); // tabId -> { color_scheme?, reduced_motion? }
+    this._emulatedViewports = new Map(); // tabId -> { width, height, deviceScaleFactor, mobile }
     this._dialogs = new Map(); // tabId -> open JavaScript dialog
     this._dialogWaiters = new Map(); // tabId -> Set<(dialog) => void>
     this._cursorByTab = new Map(); // tabId -> { x, y } last dispatched pointer coordinate
@@ -209,6 +210,7 @@ export class CdpInputController {
         this._dialogs.delete(source.tabId);
         this._pinnedTabs.delete(source.tabId);
         this._emulatedMedia.delete(source.tabId);
+        this._emulatedViewports.delete(source.tabId);
         const timer = this._attachedTabs.get(source.tabId);
         if (timer) clearTimeout(timer);
         this._attachedTabs.delete(source.tabId);
@@ -316,6 +318,7 @@ export class CdpInputController {
     this._dialogs.delete(tabId);
     this._pinnedTabs.delete(tabId);
     this._emulatedMedia.delete(tabId);
+    this._emulatedViewports.delete(tabId);
     this._cursorByTab.delete(tabId);
     const timer = this._attachedTabs.get(tabId);
     if (timer) clearTimeout(timer);
@@ -782,61 +785,63 @@ export class CdpInputController {
   }
 
   /**
-   * Resolves cumulative viewport offset of the iframe whose documentElement carries
-   * `data-agy-frame-probe="<probeToken>"`, accurately handling duplicate-src and nested iframes.
+   * Resolves the top-level viewport offset of every iframe whose documentElement carries
+   * `data-agy-frame-probe="<token>"`, from a single DOM snapshot. Handles duplicate-src and
+   * nested iframes. Returns Map<token, { x, y, resolved }>.
+   *
+   * DOM.getBoxModel quads are relative to the main frame's viewport and already include the
+   * position of every ancestor iframe and all scroll offsets (verified against real Chrome), so
+   * the offset is the content-box origin of the innermost owner iframe alone: summing the chain
+   * or subtracting the page scroll would count them twice.
    */
-  async resolveFrameOffset(tabId, probeToken) {
-    if (!this.chrome.debugger || !probeToken) return { x: 0, y: 0, resolved: false };
+  async resolveFrameOffsets(tabId, probeTokens) {
+    const tokens = [...new Set((probeTokens || []).filter(Boolean))];
+    const out = new Map(tokens.map((t) => [t, { x: 0, y: 0, resolved: false }]));
+    if (!this.chrome.debugger || tokens.length === 0) return out;
     const doc = await this.sendCdp(tabId, 'DOM.getDocument', { depth: -1, pierce: true });
-    if (!doc?.root) return { x: 0, y: 0, resolved: false };
+    if (!doc?.root) return out;
 
-    const hasProbe = (node) => {
+    const wanted = new Set(tokens);
+    const owners = new Map(); // token -> backendNodeId of the iframe element that owns the probed document
+    const probeOf = (node) => {
       const attrs = node?.attributes;
-      if (!Array.isArray(attrs)) return false;
+      if (!Array.isArray(attrs)) return null;
       for (let i = 0; i < attrs.length - 1; i += 2) {
-        if (attrs[i] === 'data-agy-frame-probe' && attrs[i + 1] === probeToken) return true;
-      }
-      return false;
-    };
-
-    const findChain = (node, chain) => {
-      if (!node) return null;
-      if (hasProbe(node)) return chain;
-      if (node.contentDocument) {
-        const nextChain = node.backendNodeId ? [...chain, node.backendNodeId] : chain;
-        const hit = findChain(node.contentDocument, nextChain);
-        if (hit) return hit;
-      }
-      for (const sr of node.shadowRoots || []) {
-        const hit = findChain(sr, chain);
-        if (hit) return hit;
-      }
-      for (const child of node.children || []) {
-        const hit = findChain(child, chain);
-        if (hit) return hit;
+        if (attrs[i] === 'data-agy-frame-probe' && wanted.has(attrs[i + 1])) return attrs[i + 1];
       }
       return null;
     };
+    const walk = (node, ownerId) => {
+      if (!node || owners.size === wanted.size) return;
+      const token = probeOf(node);
+      if (token && ownerId && !owners.has(token)) owners.set(token, ownerId);
+      if (node.contentDocument) walk(node.contentDocument, node.backendNodeId || ownerId);
+      for (const sr of node.shadowRoots || []) walk(sr, ownerId);
+      for (const child of node.children || []) walk(child, ownerId);
+    };
+    walk(doc.root, 0);
 
-    const chain = findChain(doc.root, []);
-    if (!chain || chain.length === 0) return { x: 0, y: 0, resolved: false };
-
-    const metrics = await this.sendCdp(tabId, 'Page.getLayoutMetrics').catch(() => null);
-    const pageX = metrics?.cssVisualViewport?.pageX ?? 0;
-    const pageY = metrics?.cssVisualViewport?.pageY ?? 0;
-
-    let totalX = -pageX;
-    let totalY = -pageY;
-    for (const backendNodeId of chain) {
-      const box = await this.sendCdp(tabId, 'DOM.getBoxModel', { backendNodeId });
+    for (const [token, backendNodeId] of owners) {
+      const box = await this.sendCdp(tabId, 'DOM.getBoxModel', { backendNodeId }).catch(() => null);
       const content = box?.model?.content;
-      if (!Array.isArray(content) || content.length < 2) {
-        return { x: 0, y: 0, resolved: false };
+      if (Array.isArray(content) && content.length >= 2) {
+        out.set(token, { x: Math.round(content[0]), y: Math.round(content[1]), resolved: true });
       }
-      totalX += content[0];
-      totalY += content[1];
     }
-    return { x: Math.round(totalX), y: Math.round(totalY), resolved: true };
+    return out;
+  }
+
+  async resolveFrameOffset(tabId, probeToken) {
+    if (!probeToken) return { x: 0, y: 0, resolved: false };
+    return (await this.resolveFrameOffsets(tabId, [probeToken])).get(probeToken) ?? { x: 0, y: 0, resolved: false };
+  }
+
+  isAttached(tabId) {
+    return this._attachedTabs.has(tabId);
+  }
+
+  hasViewportOverride(tabId) {
+    return this._emulatedViewports.has(tabId);
   }
 
   /**
@@ -851,7 +856,10 @@ export class CdpInputController {
     const useJpeg = format === 'jpeg';
     const clampedQuality = Math.min(100, Math.max(10, Math.round(Number(quality) || 78)));
     const tab = await this.chrome.tabs.get(tabId);
-    const useCdpForBackground = (!tab.active || preferCdp) && Boolean(this.chrome.debugger);
+    // captureVisibleTab reads the real window surface, which no longer matches the page's CSS
+    // viewport once device metrics are emulated; the debugger renders the emulated viewport itself.
+    const useCdpForBackground =
+      (!tab.active || preferCdp || this._emulatedViewports.has(tabId)) && Boolean(this.chrome.debugger);
     const justActivated = !tab.active && !this.chrome.debugger;
     if (justActivated) {
       await this.chrome.tabs.update(tabId, { active: true });
@@ -997,11 +1005,14 @@ export class CdpInputController {
       await this.sendCdp(tabId, 'Emulation.setLocaleOverride', { locale: '' }).catch(() => {});
       await this.sendCdp(tabId, 'Emulation.setUserAgentOverride', { userAgent: '' }).catch(() => {});
       this._emulatedMedia.delete(tabId);
+      this._emulatedViewports.delete(tabId);
       this.unpin(tabId, 'emulate');
       return { reset: true, tabId };
     }
 
     const applied = {};
+    // A failed or empty call must not drop the pin an earlier successful emulate still relies on.
+    const alreadyPinned = Boolean(this._pinnedTabs.get(tabId)?.has('emulate'));
     this.pin(tabId, 'emulate');
     try {
       if (viewport && typeof viewport === 'object') {
@@ -1016,6 +1027,7 @@ export class CdpInputController {
           mobile,
         });
         applied.viewport = { width, height, deviceScaleFactor, mobile };
+        this._emulatedViewports.set(tabId, applied.viewport);
       }
 
       if (color_scheme || reduced_motion) {
@@ -1044,12 +1056,12 @@ export class CdpInputController {
         applied.user_agent = user_agent.trim();
       }
     } catch (err) {
-      if (Object.keys(applied).length === 0) this.unpin(tabId, 'emulate');
+      if (!alreadyPinned && Object.keys(applied).length === 0) this.unpin(tabId, 'emulate');
       throw err;
     }
 
     if (Object.keys(applied).length === 0) {
-      this.unpin(tabId, 'emulate');
+      if (!alreadyPinned) this.unpin(tabId, 'emulate');
       throw new Error('emulate requires at least one override (viewport, color_scheme, reduced_motion, timezone, locale, user_agent) or reset=true');
     }
     return { emulated: true, tabId, applied };

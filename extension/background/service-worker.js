@@ -162,15 +162,99 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
   }
 
   const MAX_DOWNLOAD_HISTORY = 50;
-  const trackedDownloads = new Map(); // downloadId -> summary record
-  const sessionDownloadIds = new Set(); // downloadIds created during active agent session
+  const AGENT_DOWNLOAD_WINDOW_MS = 60_000;
+  // Downloads that carry no initiator (data: URL, no-referrer policy) can only be matched by time.
+  const UNATTRIBUTABLE_DOWNLOAD_WINDOW_MS = 10_000;
+  const MAX_SESSION_DOWNLOAD_IDS = 200;
+  const SESSION_DOWNLOADS_STORAGE_KEY = 'agentDownloadIds';
+  const sessionDownloadStorage = chrome.storage?.session ?? null;
+  const trackedDownloads = new Map(); // downloadId -> summary record (all downloads seen; only agent ones are ever returned)
+  const sessionDownloadIds = new Set(); // downloads attributed to an agent action on a managed tab
+  const recentAgentOrigins = new Map(); // origin -> timestamp of the last agent action on a managed tab showing it
   let lastAgentActionAt = 0;
 
-  function normalizeDownloadItem(item, { fromCreatedEvent = false } = {}) {
-    if (!item || typeof item.id !== 'number') return null;
-    if (fromCreatedEvent && lastAgentActionAt > 0 && Date.now() - lastAgentActionAt <= 60_000) {
-      sessionDownloadIds.add(item.id);
+  function originOf(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return '';
+    try {
+      const origin = new URL(rawUrl).origin; // blob:https://host/uuid resolves to https://host
+      return origin && origin !== 'null' ? origin : '';
+    } catch {
+      return '';
     }
+  }
+
+  function noteAgentOrigin(rawUrl, ts = Date.now()) {
+    const origin = originOf(rawUrl);
+    if (!origin) return;
+    recentAgentOrigins.delete(origin);
+    recentAgentOrigins.set(origin, ts);
+    if (recentAgentOrigins.size > 50) recentAgentOrigins.delete(recentAgentOrigins.keys().next().value);
+  }
+
+  /**
+   * chrome.downloads reports no tab for a download, so a download belongs to the agent only when
+   * its initiator (referrer, else its own URL) is a page the agent has just been acting on.
+   * A user download from an unrelated site while the agent works elsewhere is never attributed.
+   */
+  async function isAgentDownload(item) {
+    const now = Date.now();
+    if (!(lastAgentActionAt > 0 && now - lastAgentActionAt <= AGENT_DOWNLOAD_WINDOW_MS)) return false;
+    const referrerOrigin = originOf(item.referrer);
+    const candidates = [referrerOrigin, originOf(item.finalUrl), originOf(item.url)].filter(Boolean);
+    const isFresh = (origin) => now - (recentAgentOrigins.get(origin) ?? 0) <= AGENT_DOWNLOAD_WINDOW_MS;
+    if (candidates.some(isFresh)) return true;
+    // The agent's click may have navigated a managed tab to the page that started the download.
+    const ctx = await tabManager.getContext({}).catch(() => null);
+    for (const t of ctx?.tabs || []) {
+      if (!t.managed || now - tabManager.getLastAgentAction(t.tabId) > AGENT_DOWNLOAD_WINDOW_MS) continue;
+      const origin = originOf(t.url);
+      if (origin && candidates.includes(origin)) return true;
+    }
+    return !referrerOrigin && now - lastAgentActionAt <= UNATTRIBUTABLE_DOWNLOAD_WINDOW_MS;
+  }
+
+  function markSessionDownload(id) {
+    if (typeof id !== 'number' || sessionDownloadIds.has(id)) return;
+    sessionDownloadIds.add(id);
+    if (sessionDownloadIds.size > MAX_SESSION_DOWNLOAD_IDS) {
+      sessionDownloadIds.delete(sessionDownloadIds.values().next().value);
+    }
+    const rec = trackedDownloads.get(id);
+    if (rec) rec.fromSession = true;
+    // Survive MV3 service-worker restarts; chrome.storage.session is cleared when the browser closes.
+    void sessionDownloadStorage?.set?.({ [SESSION_DOWNLOADS_STORAGE_KEY]: [...sessionDownloadIds] })?.catch?.(() => {});
+  }
+
+  async function loadSessionDownloads() {
+    try {
+      const data = await sessionDownloadStorage?.get?.([SESSION_DOWNLOADS_STORAGE_KEY]);
+      for (const id of data?.[SESSION_DOWNLOADS_STORAGE_KEY] || []) {
+        if (typeof id === 'number') sessionDownloadIds.add(id);
+      }
+    } catch {
+      // ignore storage errors in tests or restricted contexts
+    }
+  }
+
+  async function attributeDownload(item) {
+    if (!item || typeof item.id !== 'number') return;
+    try {
+      if (await isAgentDownload(item)) markSessionDownload(item.id);
+    } catch {
+      // unattributed downloads stay invisible to the agent
+    }
+  }
+
+  function assertSessionDownload(id, action) {
+    if (!sessionDownloadIds.has(id)) {
+      throw new Error(
+        `downloads ${action}: download ${id} was not started by the agent in this session. Only downloads the agent triggered on a managed tab are visible.`,
+      );
+    }
+  }
+
+  function normalizeDownloadItem(item) {
+    if (!item || typeof item.id !== 'number') return null;
     const prev = trackedDownloads.get(item.id) || {};
     const startTime = item.startTime || prev.startTime || new Date().toISOString();
     const startMs = Date.parse(startTime);
@@ -216,7 +300,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       startTs: Date.now(),
       endTime: null,
     };
-    const next = { ...prev, updatedAt: Date.now() };
+    const next = { ...prev, fromSession: sessionDownloadIds.has(delta.id), updatedAt: Date.now() };
     if (delta.finalUrl?.current !== undefined) next.url = clip(String(delta.finalUrl.current || ''), MAX_LOG_URL_CHARS);
     else if (delta.url?.current !== undefined) next.url = clip(String(delta.url.current || ''), MAX_LOG_URL_CHARS);
     if (delta.filename?.current !== undefined) next.filename = delta.filename.current;
@@ -245,18 +329,26 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     return trackedDownloads.get(id) ?? null;
   }
 
+  /** Lists only downloads the agent started; the rest of the browser's download history is never returned. */
   async function listTrackedDownloads({ state, since_ts, limit = 20 } = {}) {
-    if (typeof chrome.downloads?.search === 'function') {
-      const query = { orderBy: ['-startTime'], limit: Math.min(MAX_DOWNLOAD_HISTORY, Math.max(1, Number(limit) || 20)) };
+    if (typeof chrome.downloads?.search === 'function' && sessionDownloadIds.size > 0) {
+      const query = { orderBy: ['-startTime'], limit: MAX_DOWNLOAD_HISTORY };
       if (state) query.state = state;
       const items = await chrome.downloads.search(query).catch(() => null);
       if (Array.isArray(items)) {
-        for (const item of items) normalizeDownloadItem(item);
+        for (const item of items) {
+          if (sessionDownloadIds.has(item?.id)) normalizeDownloadItem(item);
+        }
       }
     }
     const max = Math.min(MAX_DOWNLOAD_HISTORY, Math.max(1, Number(limit) || 20));
     return [...trackedDownloads.values()]
-      .filter((d) => (!state || d.state === state) && (since_ts === undefined || d.startTs >= Number(since_ts)))
+      .filter(
+        (d) =>
+          sessionDownloadIds.has(d.id) &&
+          (!state || d.state === state) &&
+          (since_ts === undefined || d.startTs >= Number(since_ts)),
+      )
       .sort((a, b) => b.startTs - a.startTs || b.id - a.id)
       .slice(0, max);
   }
@@ -292,6 +384,19 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         return false;
       }
     }
+  }
+
+  // Shows (or re-shows) the Continue/Cancel card. When the page cannot host it (about:blank, PDF
+  // viewer, error page) the request is resolved at once instead of hanging until its timeout.
+  async function deliverUserActionPrompt(requestId) {
+    const entry = pendingUserActions.get(requestId);
+    if (!entry) return;
+    const delivered = await sendOverlayPrompt(entry.tabId, { requestId, message: entry.message });
+    if (delivered || !pendingUserActions.has(requestId)) return;
+    const tab = await chrome.tabs?.get?.(entry.tabId)?.catch?.(() => null);
+    // Mid-navigation: tabs.onUpdated(status complete) delivers the card once the new document is ready.
+    if (tab?.status === 'loading') return;
+    resolvePendingUserAction(requestId, 'undeliverable');
   }
 
   let shortcuts = [];
@@ -593,45 +698,8 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     }
   }
 
-  async function getFrameOffset(tabId, frameId, frameUrl = '') {
-    if (!frameId) return { x: 0, y: 0, resolved: true };
-
-    // Primary path: tag target frame's documentElement and resolve exact ancestor iframe chain via CDP.
-    // Handles duplicate src iframes and nested iframes accurately.
-    if (chrome.debugger) {
-      const token = `agyfp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-      let tagged = false;
-      try {
-        const tagRes = await execInFrames(
-          tabId,
-          (t) => {
-            if (!document?.documentElement) return false;
-            document.documentElement.setAttribute('data-agy-frame-probe', t);
-            return true;
-          },
-          [token],
-          { frameIds: [frameId], timeoutMs: 1500 },
-        );
-        tagged = Boolean(tagRes?.[0]?.result);
-        if (tagged) {
-          const cdpOffset = await cdpInput.resolveFrameOffset(tabId, token);
-          if (cdpOffset?.resolved) return cdpOffset;
-        }
-      } catch {
-        // Fall through to unique-src heuristic when debugger is unavailable (e.g. DevTools open)
-      } finally {
-        if (tagged) {
-          await execInFrames(
-            tabId,
-            () => document?.documentElement?.removeAttribute('data-agy-frame-probe'),
-            [],
-            { frameIds: [frameId], timeoutMs: 1000 },
-          ).catch(() => {});
-        }
-      }
-    }
-
-    // Fallback when CDP is unavailable: only accept a unique URL match in top document (never guess duplicates).
+  // Fallback when CDP is unavailable: only accept a unique URL match in the top document (never guess duplicates).
+  async function uniqueSrcFrameOffset(tabId, frameUrl = '') {
     try {
       const res = await execInContent(
         tabId,
@@ -666,10 +734,82 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     }
   }
 
+  /**
+   * Resolves top-level viewport offsets for several subframes at once: each frame's
+   * documentElement is tagged, then one CDP DOM snapshot resolves all of them (handles
+   * duplicate-src and nested iframes). `allowAttach: false` keeps read-only callers from
+   * attaching the debugger just to translate coordinates. Returns Map<frameId, offset>.
+   */
+  async function getFrameOffsets(tabId, frames, { allowAttach = true } = {}) {
+    const out = new Map();
+    const pending = [];
+    for (const f of frames || []) {
+      if (f?.frameId && !pending.some((x) => x.frameId === f.frameId)) pending.push(f);
+    }
+    if (pending.length === 0) return out;
+
+    if (chrome.debugger && (allowAttach || cdpInput.isAttached(tabId))) {
+      const stamp = `agyfp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      const tokenByFrame = new Map();
+      await Promise.all(
+        pending.map(async (f, i) => {
+          const token = `${stamp}_${i}`;
+          try {
+            const tagRes = await execInFrames(
+              tabId,
+              (t) => {
+                if (!document?.documentElement) return false;
+                document.documentElement.setAttribute('data-agy-frame-probe', t);
+                return true;
+              },
+              [token],
+              { frameIds: [f.frameId], timeoutMs: 1500, injectImmediately: true },
+            );
+            if (tagRes?.[0]?.result) tokenByFrame.set(f.frameId, token);
+          } catch {
+            // unscriptable or busy frame: falls through to the unique-src heuristic
+          }
+        }),
+      );
+      try {
+        if (tokenByFrame.size > 0) {
+          const resolved = await cdpInput.resolveFrameOffsets(tabId, [...tokenByFrame.values()]);
+          for (const [fid, token] of tokenByFrame) {
+            const offset = resolved.get(token);
+            if (offset?.resolved) out.set(fid, offset);
+          }
+        }
+      } catch {
+        // Debugger unavailable (e.g. DevTools open): fall through to the unique-src heuristic
+      } finally {
+        await Promise.all(
+          [...tokenByFrame.keys()].map((fid) =>
+            execInFrames(tabId, () => document?.documentElement?.removeAttribute('data-agy-frame-probe'), [], {
+              frameIds: [fid],
+              timeoutMs: 1000,
+              injectImmediately: true,
+            }).catch(() => {}),
+          ),
+        );
+      }
+    }
+
+    for (const f of pending) {
+      if (!out.has(f.frameId)) out.set(f.frameId, await uniqueSrcFrameOffset(tabId, f.url || ''));
+    }
+    return out;
+  }
+
+  async function getFrameOffset(tabId, frameId, frameUrl = '') {
+    if (!frameId) return { x: 0, y: 0, resolved: true };
+    const offsets = await getFrameOffsets(tabId, [{ frameId, url: frameUrl }]);
+    return offsets.get(frameId) ?? { x: 0, y: 0, resolved: false };
+  }
+
   // One executeScript per DOM command: the presence check is folded into the call. Tabs
   // opened before the extension was installed/reloaded get the content scripts injected
   // on demand, then the call is retried once.
-  async function callAgent(tabId, fnName, params, { frameId = 0, timeoutMs } = {}) {
+  async function callAgent(tabId, fnName, params, { frameId = 0, timeoutMs, injectImmediately = false } = {}) {
     const invoke = (name, p) => {
       const agent = globalThis.__agyDomAgent;
       return agent ? { value: agent[name](p) } : { missing: true };
@@ -677,6 +817,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     const targetOpts = {
       ...(frameId ? { frameIds: [frameId] } : {}),
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      ...(injectImmediately ? { injectImmediately: true } : {}),
     };
     let results = await execInFrames(tabId, invoke, [fnName, params], targetOpts);
     let first = results[0];
@@ -684,7 +825,31 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     let res = first.result;
     if (res?.missing) {
       const files = frameId ? ['content/dom-agent.js'] : ['content/dom-agent.js', 'content/overlay.js'];
-      await chrome.scripting.executeScript({ target: frameId ? { tabId, frameIds: [frameId] } : { tabId }, files });
+      const inject = Promise.resolve(
+        chrome.scripting.executeScript({
+          target: frameId ? { tabId, frameIds: [frameId] } : { tabId },
+          files,
+          ...(injectImmediately ? { injectImmediately: true } : {}),
+        }),
+      );
+      if (timeoutMs === undefined) {
+        await inject;
+      } else {
+        // A caller with a deadline must not be held by executeScript waiting for document_idle.
+        inject.catch(() => {});
+        let timer;
+        const expired = new Promise((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`Antigravity page agent did not load in tab ${tabId} within ${timeoutMs}ms`)),
+            timeoutMs,
+          );
+        });
+        try {
+          await Promise.race([inject, expired]);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
       results = await execInFrames(tabId, invoke, [fnName, params], targetOpts);
       res = results[0]?.result;
       if (res?.missing) throw new Error(`Antigravity page agent could not be loaded in tab ${tabId}`);
@@ -692,25 +857,54 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     return res?.value;
   }
 
-  async function getFrameUrl(tabId, frameId) {
-    if (!frameId) return '';
+  // Deadline for a still-loading subframe to load the page agent and answer.
+  const subframeCallTimeoutMs = timeouts.subframeMs ?? 3000;
+
+  async function getFrameInfo(tabId, frameId) {
+    if (!frameId) return null;
     try {
-      const results = await execInFrames(tabId, () => globalThis.location?.href || '', [], {
-        frameIds: [frameId],
-        timeoutMs: 1500,
-      });
-      return typeof results?.[0]?.result === 'string' ? results[0].result : '';
+      const results = await execInFrames(
+        tabId,
+        () => ({ href: globalThis.location?.href || '', origin: globalThis.origin || '' }),
+        [],
+        { frameIds: [frameId], timeoutMs: 1500, injectImmediately: true },
+      );
+      const info = results?.[0]?.result;
+      return info && typeof info.href === 'string' ? info : null;
     } catch {
-      return '';
+      return null;
     }
   }
 
+  /**
+   * URL a subframe is judged by for permissions. about:blank / about:srcdoc documents have no
+   * URL of their own: they run with their creator's origin, or (sandboxed, opaque origin) carry
+   * content supplied by the embedding page, so they are judged by that origin / the tab's URL.
+   */
+  function effectiveFrameUrl(info, tabUrl = '') {
+    const href = typeof info?.href === 'string' ? info.href : '';
+    if (!href) return '';
+    if (!/^about:/i.test(href)) return href;
+    if (/^https?:\/\//i.test(info?.origin || '')) return `${info.origin}/`;
+    return tabUrl || '';
+  }
+
+  // Fails closed: an iframe whose URL cannot be established (busy, gone, unscriptable) is never
+  // acted on, otherwise a slow frame from a blocked domain would skip the check entirely.
   async function assertFramePermission(tabId, frameId, method, params, knownUrl = '') {
     if (!frameId) return '';
-    const frameUrl = knownUrl || (await getFrameUrl(tabId, frameId));
-    if (frameUrl) {
-      await permissions.check({ method, params, tabUrl: frameUrl });
+    let frameUrl = knownUrl && !/^about:/i.test(knownUrl) ? knownUrl : '';
+    if (!frameUrl) {
+      const info = await getFrameInfo(tabId, frameId);
+      const tab = info ? await chrome.tabs.get(tabId).catch(() => null) : null;
+      frameUrl = effectiveFrameUrl(info, tab?.url || '');
     }
+    if (!frameUrl) {
+      throw new Error(
+        `Blocked action "${method}" on iframe (frame ${frameId}): its URL could not be verified, so domain permissions cannot be checked. The frame may be busy or gone; call read_page again and retry.`,
+      );
+    }
+    await permissions.check({ method, params, tabUrl: frameUrl });
     return frameUrl;
   }
 
@@ -718,7 +912,8 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     const invoke = (name, p) => {
       const agent = globalThis.__agyDomAgent;
       const url = globalThis.location?.href || '';
-      return agent ? { value: agent[name](p), url } : { missing: true, url };
+      const origin = globalThis.origin || '';
+      return agent ? { value: agent[name](p), url, origin } : { missing: true, url, origin };
     };
     let results;
     try {
@@ -733,27 +928,35 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       return [{ frameId: 0, value, url: value?.url || '' }];
     }
     if (results.length === 0) return [];
-    const out = [];
-    for (const r of results) {
-      const fid = r.frameId ?? 0;
-      const rawUrl = r.result?.url || r.result?.value?.url || '';
-      if (fid !== 0 && rawUrl && permissions.isUrlBlocked(rawUrl)) {
-        continue;
-      }
-      if (r.result?.missing) {
-        try {
-          const val = await callAgent(tabId, fnName, params, { frameId: fid });
-          const finalUrl = val?.url || rawUrl;
-          if (fid !== 0 && finalUrl && permissions.isUrlBlocked(finalUrl)) continue;
-          out.push({ frameId: fid, value: val, url: finalUrl });
-        } catch {
-          // ignore unscriptable subframe (e.g. sandboxed blank iframe)
+    const tabUrl = (await chrome.tabs.get(tabId).catch(() => null))?.url || '';
+    // Subframes are judged by their own (effective) URL; one whose URL is unknown or blocked is left out.
+    const subframeAllowed = (url) => Boolean(url) && !permissions.isUrlBlocked(url);
+    // Frames still loading have no page agent yet. They are retried in parallel under a short
+    // deadline and dropped if they do not answer, so one slow ad iframe cannot stall the call.
+    const settled = await Promise.all(
+      results.map(async (r) => {
+        const fid = r.frameId ?? 0;
+        const rawUrl = r.result?.url || r.result?.value?.url || '';
+        const frameUrl = fid === 0 ? rawUrl : effectiveFrameUrl({ href: rawUrl, origin: r.result?.origin }, tabUrl);
+        if (fid !== 0 && !subframeAllowed(frameUrl)) return null;
+        if (r.result?.missing) {
+          try {
+            const val = await callAgent(
+              tabId,
+              fnName,
+              params,
+              fid === 0 ? { frameId: 0 } : { frameId: fid, timeoutMs: subframeCallTimeoutMs, injectImmediately: true },
+            );
+            return { frameId: fid, value: val, url: frameUrl || val?.url || '' };
+          } catch {
+            return null; // unscriptable or unresponsive subframe (e.g. sandboxed blank iframe)
+          }
         }
-      } else if (r.result?.value !== undefined) {
-        out.push({ frameId: fid, value: r.result.value, url: rawUrl });
-      }
-    }
-    return out;
+        if (r.result?.value !== undefined) return { frameId: fid, value: r.result.value, url: frameUrl };
+        return null;
+      }),
+    );
+    return settled.filter(Boolean);
   }
 
   async function callRecorder(tabId, fnName, params = {}) {
@@ -1080,6 +1283,66 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     }
   }
 
+  /**
+   * Describes what a wheel scroll actually moved. The window is only one candidate: on app-shell
+   * pages (mail, chat, modals) the scrolling box is an inner element, so reach flags are reported
+   * for whichever box moved, or for the box that would have moved when nothing did.
+   */
+  function summarizeScroll(before, after, direction = 'down') {
+    const windowDelta = { x: Math.round(after.scrollX - before.scrollX), y: Math.round(after.scrollY - before.scrollY) };
+    const base = { scrollX: after.scrollX, scrollY: after.scrollY };
+    const beforeBoxes = before.at?.containers || [];
+    const afterBoxes = after.at?.containers || [];
+    const boxReach = (box) => ({
+      atTop: box.scrollTop <= 1,
+      atBottom: box.scrollTop >= box.maxScrollTop - 1,
+      atLeft: box.scrollLeft <= 1,
+      atRight: box.scrollLeft >= box.maxScrollLeft - 1,
+    });
+    const windowReach = {
+      atTop: Boolean(after.atTop),
+      atBottom: Boolean(after.atBottom),
+      atLeft: Boolean(after.atLeft),
+      atRight: Boolean(after.atRight),
+    };
+    const describeBox = (box) => ({ element: box.element, scrollTop: box.scrollTop, scrollLeft: box.scrollLeft });
+
+    for (let i = 0; i < Math.min(beforeBoxes.length, afterBoxes.length); i++) {
+      const dx = afterBoxes[i].scrollLeft - beforeBoxes[i].scrollLeft;
+      const dy = afterBoxes[i].scrollTop - beforeBoxes[i].scrollTop;
+      if (dx !== 0 || dy !== 0) {
+        return {
+          ...base,
+          scrolled: true,
+          scrollTarget: 'element',
+          scrollDelta: { x: dx, y: dy },
+          container: describeBox(afterBoxes[i]),
+          ...boxReach(afterBoxes[i]),
+        };
+      }
+    }
+    if (windowDelta.x !== 0 || windowDelta.y !== 0) {
+      return { ...base, scrolled: true, scrollTarget: 'window', scrollDelta: windowDelta, ...windowReach };
+    }
+    if (after.at?.overFrame) {
+      // The wheel went into an iframe whose document cannot be measured from here: say so
+      // instead of reporting a false "did not scroll / at the end".
+      return {
+        ...base,
+        scrollTarget: 'iframe',
+        scrollVerified: false,
+        scrollDelta: { x: 0, y: 0 },
+        note: 'The wheel was sent into an iframe, so its scroll position could not be measured. Scroll with a ref inside the iframe (fN_ref_M) for verified results.',
+      };
+    }
+    // Nothing moved: report the reach of the box the wheel was aimed at.
+    const horizontal = direction === 'left' || direction === 'right';
+    const aimed = afterBoxes.find((box) => (horizontal ? box.scrollableX : box.scrollableY));
+    return aimed
+      ? { ...base, scrolled: false, scrollTarget: 'element', scrollDelta: { x: 0, y: 0 }, container: describeBox(aimed), ...boxReach(aimed) }
+      : { ...base, scrolled: false, scrollTarget: 'window', scrollDelta: { x: 0, y: 0 }, ...windowReach };
+  }
+
   async function handleComputer(params) {
     const { tabId, action } = params;
 
@@ -1225,13 +1488,16 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         x: frameOffset.resolved ? x : located?.x,
         y: frameOffset.resolved ? y : located?.y,
         rect: located?.rect,
+        // Without the iframe's offset these are frame-local, not top-level viewport coordinates.
+        ...(frameOffset.resolved ? {} : { coordinatesFrameLocal: true }),
       };
     }
 
     const withWarnings = (res) => (warnings.length > 0 && res && typeof res === 'object' ? { ...res, warnings } : res);
 
-    // If a subframe ref's top-level viewport offset could not be determined, run directly inside the frame.
-    if (ref && frameId !== 0 && !frameOffset.resolved && POINTER_ACTIONS.has(action)) {
+    // If a subframe ref's top-level viewport offset could not be determined, run directly inside the
+    // frame. This includes scroll: a wheel event at frame-local coordinates would land on the outer page.
+    if (ref && frameId !== 0 && !frameOffset.resolved && (POINTER_ACTIONS.has(action) || action === 'scroll')) {
       return withWarnings(await callAgent(tabId, 'syntheticDomAction', agentParams, { frameId }));
     }
 
@@ -1284,9 +1550,27 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       action === 'key';
     const trackScroll = action === 'scroll';
     const actionStartedAt = Date.now();
+    // Snapshots are best effort and tightly bounded: a busy or still-loading page must not delay
+    // the input itself (a key press used to wait up to the 20s content-script timeout here).
+    const SNAPSHOT_OPTS = { timeoutMs: 1500, injectImmediately: true };
+    // The wheel scrolls the innermost scrollable box under the pointer. For a ref inside an iframe
+    // that box lives in the frame's document, so the frame is measured at frame-local coordinates.
+    const scrollProbe =
+      trackScroll && x !== undefined && y !== undefined
+        ? ref && frameId !== 0 && located
+          ? { frameId, at: [located.x, located.y] }
+          : { frameId: 0, at: [x, y] }
+        : null;
+    const readScrollState = () =>
+      callAgent(tabId, 'getActionSnapshot', scrollProbe ? { at: scrollProbe.at } : {}, {
+        ...SNAPSHOT_OPTS,
+        frameId: scrollProbe?.frameId ?? 0,
+      }).catch(() => null);
     let beforeSnap = null;
-    if (trackDelta || trackScroll) {
-      beforeSnap = await callAgent(tabId, 'getActionSnapshot', {}).catch(() => null);
+    if (trackScroll) {
+      beforeSnap = await readScrollState();
+    } else if (trackDelta) {
+      beforeSnap = await callAgent(tabId, 'getActionSnapshot', {}, SNAPSHOT_OPTS).catch(() => null);
     }
     const beforeTabUrl = trackDelta ? (await chrome.tabs.get(tabId).catch(() => null))?.url || '' : '';
 
@@ -1326,21 +1610,24 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
       let out = withWarnings(rawRes);
       if (!out || typeof out !== 'object') return out;
       if (trackScroll && beforeSnap && typeof beforeSnap.scrollY === 'number') {
-        const afterSnap = await callAgent(tabId, 'getActionSnapshot', {}, { timeoutMs: 1500 }).catch(() => null);
-        if (afterSnap && typeof afterSnap.scrollY === 'number') {
-          const dx = Math.round(afterSnap.scrollX - beforeSnap.scrollX);
-          const dy = Math.round(afterSnap.scrollY - beforeSnap.scrollY);
-          out = {
-            ...out,
-            scrolled: dx !== 0 || dy !== 0,
-            scrollDelta: { x: dx, y: dy },
-            scrollX: afterSnap.scrollX,
-            scrollY: afterSnap.scrollY,
-            atTop: Boolean(afterSnap.atTop),
-            atBottom: Boolean(afterSnap.atBottom),
-            atLeft: Boolean(afterSnap.atLeft),
-            atRight: Boolean(afterSnap.atRight),
-          };
+        // Smooth scrolling keeps moving after the wheel event: sample until two readings agree.
+        const positionKey = (snap) =>
+          JSON.stringify([snap.scrollX, snap.scrollY, (snap.at?.containers || []).map((c) => [c.scrollTop, c.scrollLeft])]);
+        let afterSnap = null;
+        let lastKey = null;
+        for (let i = 0; i < 6; i++) {
+          await new Promise((r) => setTimeout(r, i === 0 ? 50 : 80));
+          const snap = await readScrollState();
+          if (!snap || typeof snap.scrollY !== 'number') break;
+          afterSnap = snap;
+          const key = positionKey(snap);
+          if (key === lastKey) break;
+          lastKey = key;
+        }
+        if (afterSnap) {
+          // `scrolled` from the input layer only means "wheel dispatched"; the measured value replaces it.
+          const { scrolled: _dispatched, ...rest } = out;
+          out = { ...rest, ...summarizeScroll(beforeSnap, afterSnap, scroll_direction) };
         }
       }
       if (trackDelta) {
@@ -1351,7 +1638,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         // Skip post-action DOM snapshot while navigating so clicks on links never stall waiting for document_idle.
         const afterSnap =
           beforeSnap && !navigating
-            ? await callAgent(tabId, 'getActionSnapshot', {}, { timeoutMs: 1500 }).catch(() => null)
+            ? await callAgent(tabId, 'getActionSnapshot', {}, SNAPSHOT_OPTS).catch(() => null)
             : null;
         if (!navigating) {
           afterTab = await chrome.tabs.get(tabId).catch(() => afterTab);
@@ -1469,6 +1756,11 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           const now = Date.now();
           lastAgentActionAt = now;
           if (typeof params.tabId === 'number') tabManager.markAgentAction(params.tabId, now);
+          // Remembered so a download can be attributed to the page the agent was acting on.
+          noteAgentOrigin(tabUrl, now);
+          if ((method === 'navigate' || method === 'tabs_create') && typeof params.url === 'string') {
+            noteAgentOrigin(params.url, now);
+          }
         }
       }
 
@@ -1544,7 +1836,8 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
               await assertFramePermission(params.tabId, frameId, 'read_page', params);
             }
             const raw = await callAgent(params.tabId, 'readPage', { ...params, ref_id: innerRef }, { frameId });
-            if (frameId !== 0 && raw?.url && permissions.isUrlBlocked(raw.url)) {
+            // Re-check after the read in case the frame navigated since the permission check above.
+            if (frameId !== 0 && raw?.url && !/^about:/i.test(raw.url) && permissions.isUrlBlocked(raw.url)) {
               throw new Error(`Blocked action "read_page" on iframe (${raw.url})`);
             }
             result = frameId ? { ...raw, frameId, tree: namespaceFrameRefs(raw?.tree, frameId) } : raw;
@@ -1582,10 +1875,11 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           if (frames.length <= 1) {
             const sole = frames[0];
             if (sole?.frameId) {
-              const matches = (sole.value?.matches || []).map((m) => ({
+              const matches = (sole.value?.matches || []).map(({ center: _center, ...m }) => ({
                 ...m,
                 ref: `f${sole.frameId}_${m.ref}`,
                 frameId: sole.frameId,
+                rectFrameLocal: true,
               }));
               result = { ...sole.value, count: matches.length, matches };
             } else {
@@ -1594,24 +1888,39 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
             break;
           }
           const allMatches = [];
+          const frameUrls = new Map();
           for (const f of frames) {
-            const offset = f.frameId ? await getFrameOffset(params.tabId, f.frameId, f.url) : { x: 0, y: 0, resolved: true };
+            if (f.frameId) frameUrls.set(f.frameId, f.url || '');
             for (const m of f.value?.matches || []) {
-              const nsRef = f.frameId ? `f${f.frameId}_${m.ref}` : m.ref;
-              const entry = {
+              allMatches.push({
                 ...m,
-                ref: nsRef,
+                ref: f.frameId ? `f${f.frameId}_${m.ref}` : m.ref,
                 ...(f.frameId ? { frameId: f.frameId } : {}),
-              };
-              if (f.frameId && offset.resolved && entry.rect) {
-                entry.rect = { ...entry.rect, x: entry.rect.x + offset.x, y: entry.rect.y + offset.y };
-                entry.center = [Math.round(entry.rect.x + entry.rect.width / 2), Math.round(entry.rect.y + entry.rect.height / 2)];
-              }
-              allMatches.push(entry);
+              });
             }
           }
           allMatches.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
           const limited = allMatches.slice(0, 20);
+          // Offsets are resolved only for frames that made the final list, from one DOM snapshot,
+          // and never by attaching the debugger: find is read-only.
+          const neededFrames = [...new Set(limited.map((m) => m.frameId).filter(Boolean))].map((frameId) => ({
+            frameId,
+            url: frameUrls.get(frameId) || '',
+          }));
+          const offsets =
+            neededFrames.length > 0 ? await getFrameOffsets(params.tabId, neededFrames, { allowAttach: false }) : new Map();
+          for (const entry of limited) {
+            if (!entry.frameId) continue;
+            const offset = offsets.get(entry.frameId);
+            if (offset?.resolved && entry.rect) {
+              entry.rect = { ...entry.rect, x: entry.rect.x + offset.x, y: entry.rect.y + offset.y };
+              entry.center = [Math.round(entry.rect.x + entry.rect.width / 2), Math.round(entry.rect.y + entry.rect.height / 2)];
+            } else {
+              // Not top-level viewport coordinates: act on the ref rather than on a coordinate.
+              delete entry.center;
+              entry.rectFrameLocal = true;
+            }
+          }
           result = { query: params.query, count: limited.length, matches: limited };
           break;
         }
@@ -1843,6 +2152,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           }
           if (action === 'get' || action === 'copy_to_workspace') {
             if (typeof params.id !== 'number') throw new Error(`downloads ${action} requires numeric id`);
+            assertSessionDownload(params.id, action);
             const item = await refreshDownloadItem(params.id);
             if (!item) throw new Error(`Download ${params.id} not found`);
             result = { download: item };
@@ -1853,19 +2163,23 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
             const deadline = Date.now() + maxWait;
             const startedWait = Date.now();
             const targetId = typeof params.id === 'number' ? params.id : null;
+            // Only a download that started after the triggering action counts; a download that
+            // finished before it must not be handed back as the result of this wait.
             const defaultSince =
               lastAgentActionAt > 0 && startedWait - lastAgentActionAt <= 120_000
-                ? Math.min(startedWait - 30_000, lastAgentActionAt - 1_000)
+                ? lastAgentActionAt - 1_000
                 : startedWait - 30_000;
             const sinceTs = params.since_ts !== undefined ? Number(params.since_ts) : defaultSince;
             let matched = null;
             while (Date.now() <= deadline) {
               if (stoppedByUser) throw new Error('Stopped by user during downloads wait');
               if (targetId !== null) {
-                matched = await refreshDownloadItem(targetId);
+                // Attribution of a brand-new download is asynchronous: keep polling until it is the agent's.
+                matched = sessionDownloadIds.has(targetId) ? await refreshDownloadItem(targetId) : null;
               } else {
-                const recent = await listTrackedDownloads({ since_ts: sinceTs, limit: 10 });
-                matched = recent[0] || null;
+                const recent = await listTrackedDownloads({ limit: MAX_DOWNLOAD_HISTORY });
+                // Still-running agent downloads qualify even if another action happened since they started.
+                matched = recent.find((d) => d.startTs >= sinceTs || d.state === 'in_progress') || null;
               }
               if (matched && (matched.state === 'complete' || matched.state === 'interrupted')) {
                 break;
@@ -1887,6 +2201,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           }
           if (action === 'cancel') {
             if (typeof params.id !== 'number') throw new Error('downloads cancel requires numeric id');
+            assertSessionDownload(params.id, action);
             if (typeof chrome.downloads?.cancel !== 'function') {
               throw new Error('chrome.downloads.cancel API is unavailable');
             }
@@ -1910,7 +2225,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
           const status = await new Promise((resolve) => {
             const timer = setTimeout(() => resolvePendingUserAction(requestId, 'timed_out'), timeoutMs);
             pendingUserActions.set(requestId, { tabId, message, resolve, timer });
-            void sendOverlayPrompt(tabId, { requestId, message });
+            void deliverUserActionPrompt(requestId);
           }).finally(() => {
             chrome.tabs?.sendMessage?.(tabId, { type: 'agy:overlay-prompt-clear' })?.catch?.(() => {});
           });
@@ -1919,6 +2234,11 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
             requestId,
             tabId,
             elapsedMs: Date.now() - startedWait,
+            ...(status === 'undeliverable'
+              ? {
+                  note: 'The prompt could not be shown on this page (blank, PDF, browser or error page). Navigate the tab to a regular web page and retry, or ask the user in chat instead.',
+                }
+              : {}),
           };
           break;
         }
@@ -2657,13 +2977,15 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     }
 
     await tabManager.load();
+    await loadSessionDownloads();
 
     chrome.tabs?.onCreated?.addListener?.((tab) => {
       void tabManager.handleTabCreated(tab).catch(() => {});
     });
 
     chrome.downloads?.onCreated?.addListener?.((item) => {
-      normalizeDownloadItem(item, { fromCreatedEvent: true });
+      normalizeDownloadItem(item);
+      void attributeDownload(item);
     });
 
     chrome.downloads?.onChanged?.addListener?.((delta) => {
@@ -2684,10 +3006,8 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
     // Also re-arm demo recorder and re-display pending handoff prompts across navigations.
     chrome.tabs?.onUpdated?.addListener?.((tabId, changeInfo, tab) => {
       if (changeInfo?.status === 'complete') {
-        for (const [reqId, entry] of pendingUserActions.entries()) {
-          if (entry.tabId === tabId) {
-            void sendOverlayPrompt(tabId, { requestId: reqId, message: entry.message });
-          }
+        for (const [reqId, entry] of [...pendingUserActions.entries()]) {
+          if (entry.tabId === tabId) void deliverUserActionPrompt(reqId);
         }
       }
       if (activeDemo && changeInfo?.status === 'complete') {

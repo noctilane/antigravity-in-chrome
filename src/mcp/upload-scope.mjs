@@ -115,14 +115,22 @@ export function writeFileNoFollow(realPath, data, { exclusive = false } = {}) {
 }
 
 /**
- * Validates a write destination: must end in one of `extensions`, resolve inside a root
+ * Validates a write destination: must end in one of `extensions` (and in none of `denyExtensions`),
+ * sit under `<root>/<requiredSubdir>/` when one is given, resolve inside a root
  * (checked against the nearest existing ancestor's real path, before any mkdir), and must
  * not be an existing symlink or non-regular file. Returns the absolute path to write.
  */
 export function assertWritablePathInsideRoots(
   outputPath,
   roots,
-  { extensions = ['.gif'], label = 'gif_creator export', allowOverwrite = true, disallowDotSegments = false } = {},
+  {
+    extensions = ['.gif'],
+    denyExtensions = null,
+    requiredSubdir = '',
+    label = 'gif_creator export',
+    allowOverwrite = true,
+    disallowDotSegments = false,
+  } = {},
 ) {
   if (typeof outputPath !== 'string' || outputPath.trim() === '') {
     throw new Error('outputPath is required');
@@ -135,6 +143,10 @@ export function assertWritablePathInsideRoots(
   const target = path.resolve(outputPath);
   if (Array.isArray(extensions) && !extensions.includes(path.extname(target).toLowerCase())) {
     throw new Error(`outputPath must end with ${extensions.join(' / ')}`);
+  }
+  const targetExt = path.extname(target).toLowerCase();
+  if (denyExtensions?.has?.(targetExt)) {
+    throw new Error(`${label} refuses to write ${targetExt} files: code, scripts and executables are never created from web content`);
   }
 
   let ancestor = path.dirname(target);
@@ -152,6 +164,14 @@ export function assertWritablePathInsideRoots(
   const matchedRoot = realRoots.find((root) => isInside(root, realTarget));
   if (!matchedRoot) {
     throw new Error(`${label} only writes inside the project directory (${roots.join(', ')})`);
+  }
+
+  if (requiredSubdir) {
+    // Confines web-supplied files to one folder, away from paths tooling loads automatically.
+    const relSegments = path.relative(matchedRoot, realTarget).split(path.sep).filter(Boolean);
+    if (relSegments.length < 2 || relSegments[0] !== requiredSubdir) {
+      throw new Error(`${label} only writes inside ${path.join(matchedRoot, requiredSubdir)}${path.sep}`);
+    }
   }
 
   if (disallowDotSegments) {

@@ -714,7 +714,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'downloads',
     description:
-      'Track browser file downloads, wait for completion, cancel active downloads, or safely copy a completed download into the project workspace.',
+      'Track file downloads the agent started on managed tabs (downloads started by the user or on unrelated sites are never listed), wait for completion, cancel them, or copy a completed one into the project workspace. action="wait" without id returns the download that started after the last agent action. copy_to_workspace only writes inside <root>/downloads/, keeps the downloaded file\'s extension, never overwrites, and refuses code, script and executable file types.',
     inputSchema: {
       type: 'object',
       required: ['action'],
@@ -735,7 +735,8 @@ export const TOOL_DEFINITIONS = [
         timeout_ms: { type: 'number', description: 'Wait timeout in ms for action="wait" (default 30000, max 120000).' },
         outputPath: {
           type: 'string',
-          description: 'Destination path inside the project workspace when action="copy_to_workspace" (defaults to <root>/<basename>).',
+          description:
+            'Destination path when action="copy_to_workspace". Must be inside <root>/downloads/ and end with the downloaded file\'s own extension (defaults to <root>/downloads/<basename>).',
         },
       },
     },
@@ -758,7 +759,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'request_user_action',
     description:
-      'Pause automation and ask the human user to complete a manual step (e.g., login, 2FA, payment, or confirmation) in the target tab. Shows a Continue/Cancel card in the extension overlay and waits until the user responds or times out.',
+      'Pause automation and ask the human user to complete a manual step (e.g., login, 2FA, payment, or confirmation) in the target tab. Shows a Continue/Cancel card in the extension overlay and waits until the user responds or times out. Returns status "undeliverable" at once when the card cannot be shown on the page (blank, PDF, browser or error page).',
     inputSchema: {
       type: 'object',
       required: ['tabId', 'message'],
@@ -890,6 +891,18 @@ async function uploadBufferChunked(bridgeClient, buffer) {
   return uploadId;
 }
 
+// downloads(copy_to_workspace) writes bytes that came from the web. They are confined to one
+// folder and may never be a type that tooling executes or imports on its own.
+const DOWNLOAD_COPY_SUBDIR = 'downloads';
+const DOWNLOAD_COPY_DENIED_EXTENSIONS = new Set([
+  '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.mts', '.cts',
+  '.py', '.pyc', '.pyw', '.pth', '.rb', '.php', '.pl', '.pm', '.lua', '.groovy', '.gradle',
+  '.sh', '.bash', '.zsh', '.fish', '.command', '.ps1', '.psm1', '.bat', '.cmd', '.vbs', '.wsf',
+  '.go', '.rs', '.c', '.cc', '.cpp', '.h', '.hpp', '.java', '.kt', '.kts', '.swift', '.scala',
+  '.exe', '.com', '.scr', '.msi', '.dll', '.so', '.dylib', '.wasm', '.jar', '.class', '.war',
+  '.app', '.apk', '.dmg', '.pkg', '.deb', '.rpm', '.appimage', '.lnk', '.desktop',
+]);
+
 export async function executeMcpTool(
   bridgeClient,
   name,
@@ -949,9 +962,19 @@ export async function executeMcpTool(
         throw new Error(`Downloaded file exceeds max copy size (${st.size} bytes > ${MAX_UPLOAD_BYTES})`);
       }
       const roots = await resolveUploadRoots({ getClientRoots });
-      const defaultDest = roots.length > 0 ? path.join(roots[0], path.basename(srcPath)) : '';
-      const outPath = assertWritablePathInsideRoots(args.outputPath || defaultDest, roots, {
+      const defaultDest = roots.length > 0 ? path.join(roots[0], DOWNLOAD_COPY_SUBDIR, path.basename(srcPath)) : '';
+      const requestedDest = args.outputPath || defaultDest;
+      // The file keeps the type the browser saved it as: a .txt download must not become conftest.py.
+      const srcExt = path.extname(srcPath).toLowerCase();
+      if (requestedDest && path.extname(requestedDest).toLowerCase() !== srcExt) {
+        throw new Error(
+          `downloads copy_to_workspace keeps the downloaded file's extension: outputPath must end with ${srcExt || 'no extension'}`,
+        );
+      }
+      const outPath = assertWritablePathInsideRoots(requestedDest, roots, {
         extensions: null,
+        denyExtensions: DOWNLOAD_COPY_DENIED_EXTENSIONS,
+        requiredSubdir: DOWNLOAD_COPY_SUBDIR,
         label: 'downloads copy_to_workspace',
         allowOverwrite: false,
         disallowDotSegments: true,

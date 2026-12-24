@@ -92,6 +92,10 @@ export class TabGroupManager {
     }
   }
 
+  getLastAgentAction(tabId) {
+    return this._lastAgentActionByTab.get(tabId) ?? 0;
+  }
+
   async findExistingGroupId() {
     if (this._cachedGroupId !== null) {
       try {

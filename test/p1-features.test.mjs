@@ -253,7 +253,7 @@ test('P1-7: getActionSnapshot reports scroll reach and performComputerInput atta
 
   const { createExtensionRuntime } = await import('../extension/background/service-worker.js');
   const tabs = new Map([[10, { id: 10, url: 'https://example.com/a', groupId: 5, windowId: 1, status: 'complete' }]]);
-  let snapCount = 0;
+  const page = { scrollY: 0, dialogs: 0, clickOpensDialog: false };
   const api = {
     runtime: { id: 'ckbboikabkmdigmlfbejkkcefbahifjc', sendMessage: async () => {}, onMessage: { addListener() {} } },
     storage: { local: { async get() { return {}; }, async set() {}, async remove() {} } },
@@ -274,8 +274,10 @@ test('P1-7: getActionSnapshot reports scroll reach and performComputerInput atta
       async attach() {},
       async detach() {},
       async sendCommand(_t, method, params) {
+        if (method === 'Input.dispatchMouseEvent' && params?.type === 'mouseWheel') page.scrollY = 360;
         if (method === 'Input.dispatchMouseEvent' && params?.type === 'mouseReleased') {
-          tabs.get(10).url = 'https://example.com/b';
+          if (page.clickOpensDialog) page.dialogs = 1;
+          else tabs.get(10).url = 'https://example.com/b';
         }
         return {};
       },
@@ -286,11 +288,12 @@ test('P1-7: getActionSnapshot reports scroll reach and performComputerInput atta
       executeScript: async ({ args = [] }) => {
         const [fn] = args;
         if (fn === 'getActionSnapshot') {
-          snapCount++;
-          // calls 1-2: scroll before/after; call 3: click1 before (nav skips after); calls 4-5: click2 before/after
-          if (snapCount === 1) return [{ result: { value: { scrollX: 0, scrollY: 0, atTop: true, atBottom: false, atLeft: true, atRight: true, dialogs: 0, alerts: 0 } } }];
-          if (snapCount <= 4) return [{ result: { value: { scrollX: 0, scrollY: 360, atTop: false, atBottom: false, atLeft: true, atRight: true, dialogs: 0, alerts: 0 } } }];
-          return [{ result: { value: { scrollX: 0, scrollY: 360, atTop: false, atBottom: false, atLeft: true, atRight: true, dialogs: 1, alerts: 0 } } }];
+          // State-based (not call-count based): the runtime may sample the page several times.
+          return [{
+            result: {
+              value: { scrollX: 0, scrollY: page.scrollY, atTop: page.scrollY === 0, atBottom: false, atLeft: true, atRight: true, dialogs: page.dialogs, alerts: 0 },
+            },
+          }];
         }
         if (fn === 'hitTestPoint') return [{ result: { value: { warnings: [] } } }];
         return [{ result: { width: 1280, height: 800 } }];
@@ -311,6 +314,7 @@ test('P1-7: getActionSnapshot reports scroll reach and performComputerInput atta
   assert.equal(clickRes.delta.toUrl, 'https://example.com/b');
 
   // Second click stays on same URL and opens an in-page dialog -> dialogsDelta reported
+  page.clickOpensDialog = true;
   const dialogClick = await rt.dispatchCommand('computer', { tabId: 10, action: 'left_click', coordinate: [60, 60] });
   assert.equal(dialogClick.delta.dialogsDelta, 1);
   await rt.cdpInput.detachAll();

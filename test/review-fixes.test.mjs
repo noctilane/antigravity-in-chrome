@@ -57,10 +57,14 @@ function createBaseChromeMock() {
       onDetach: { addListener() {} },
     },
     scripting: {
-      executeScript: async ({ target, files, args = [] }) => {
+      executeScript: async ({ target, files, func, args = [] }) => {
         if (files) {
           injectedFiles.push({ target, files });
           return [{ result: null }];
+        }
+        // Frame identity probe used by the iframe permission check
+        if (func?.toString().includes('globalThis.origin')) {
+          return [{ frameId: target.frameIds?.[0] ?? 0, result: { href: 'https://ambiguous.example/frame', origin: 'https://ambiguous.example' } }];
         }
         const [fn] = args;
         if (fn === 'locatePoint') {
@@ -214,7 +218,7 @@ test('Review #3: downloads copy_to_workspace rejects overwrite, dot-prefixed pat
     dlItems.set(1, { id: 1, url: 'https://old.example/a.txt', filename: srcFile, state: 'complete', startTime: new Date().toISOString() });
     await assert.rejects(
       () => executeMcpTool(bridge, 'downloads', { action: 'copy_to_workspace', id: 1, outputPath: path.join(wsDir, 'a.txt') }, { getClientRoots }),
-      /not initiated during this agent session/,
+      /was not started by the agent in this session/,
     );
 
     // Session download -> dot path & overwrite rejected, fresh normal path succeeds
@@ -222,22 +226,29 @@ test('Review #3: downloads copy_to_workspace rejects overwrite, dot-prefixed pat
     const item2 = { id: 2, url: 'https://example.com/payload.txt', filename: srcFile, state: 'complete', startTime: new Date().toISOString() };
     dlItems.set(2, item2);
     for (const fn of onCreated) fn(item2);
+    await new Promise((r) => setImmediate(r)); // download attribution is asynchronous
 
-    await assert.rejects(
-      () => executeMcpTool(bridge, 'downloads', { action: 'copy_to_workspace', id: 2, outputPath: path.join(wsDir, '.git', 'config') }, { getClientRoots }),
-      /hidden or dot-prefixed/,
-    );
-    await assert.rejects(
-      () => executeMcpTool(bridge, 'downloads', { action: 'copy_to_workspace', id: 2, outputPath: existingFile }, { getClientRoots }),
-      /refuses to overwrite existing file/,
-    );
+    const copyTo = (outputPath) =>
+      executeMcpTool(bridge, 'downloads', { action: 'copy_to_workspace', id: 2, outputPath }, { getClientRoots });
+    const dlRoot = path.join(wsDir, 'downloads');
+    fs.mkdirSync(dlRoot, { recursive: true });
+    const existingCopy = path.join(dlRoot, 'existing.txt');
+    fs.writeFileSync(existingCopy, 'keep', 'utf8');
+
+    // The file keeps its own extension, so it cannot become a config or source file
+    await assert.rejects(() => copyTo(path.join(wsDir, '.git', 'config')), /keeps the downloaded file's extension/);
+    await assert.rejects(() => copyTo(existingFile), /keeps the downloaded file's extension/);
     assert.equal(fs.readFileSync(existingFile, 'utf8'), '{"name":"safe"}');
+    // Copies are confined to <root>/downloads/, never dot paths, never overwriting
+    await assert.rejects(() => copyTo(path.join(wsDir, 'fresh.txt')), /only writes inside .*downloads/);
+    await assert.rejects(() => copyTo(path.join(dlRoot, '.hidden', 'a.txt')), /hidden or dot-prefixed/);
+    await assert.rejects(() => copyTo(existingCopy), /refuses to overwrite existing file/);
+    assert.equal(fs.readFileSync(existingCopy, 'utf8'), 'keep');
 
-    const okDest = path.join(wsDir, 'fresh.txt');
-    const okRes = JSON.parse(
-      (await executeMcpTool(bridge, 'downloads', { action: 'copy_to_workspace', id: 2, outputPath: okDest }, { getClientRoots }))[0].text,
-    );
+    const okDest = path.join(dlRoot, 'fresh.txt');
+    const okRes = JSON.parse((await copyTo(okDest))[0].text);
     assert.equal(okRes.copied, true);
+    assert.equal(fs.readFileSync(okDest, 'utf8'), 'evil');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -344,7 +355,7 @@ test('Review #12: blocked iframe domain is omitted from read_page/find and rejec
         ];
       }
       if (target.frameIds?.[0] === 12 && args.length === 0) {
-        return [{ frameId: 12, result: 'https://pay.blocked.example/card' }];
+        return [{ frameId: 12, result: { href: 'https://pay.blocked.example/card', origin: 'https://pay.blocked.example' } }];
       }
       return [{ frameId: 0, result: { value: {} } }];
     },
@@ -366,7 +377,7 @@ test('Review #12: blocked iframe domain is omitted from read_page/find and rejec
   );
 });
 
-test('Review #7: CDP resolveFrameOffset sums nested/duplicate-src iframe chain and ref screenshot throws if unresolved', async () => {
+test('Review #7: CDP resolveFrameOffset uses the innermost owner iframe for nested/duplicate-src frames and ref screenshot throws if unresolved', async () => {
   const mock = createBaseChromeMock();
   let lastToken = '';
   mock.api.scripting = {
@@ -377,7 +388,9 @@ test('Review #7: CDP resolveFrameOffset sums nested/duplicate-src iframe chain a
         return [{ frameId: target.frameIds[0], result: true }];
       }
       if (src.includes('removeAttribute')) return [{ frameId: target.frameIds[0], result: null }];
-      if (target.frameIds?.[0] === 22 && args.length === 0) return [{ frameId: 22, result: 'https://widget.example/box' }];
+      if (target.frameIds?.[0] === 22 && args.length === 0) {
+        return [{ frameId: 22, result: { href: 'https://widget.example/box', origin: 'https://widget.example' } }];
+      }
       if (args[0] === 'locatePoint') {
         return [{ frameId: 22, result: { value: { found: true, x: 10, y: 15, rect: { x: 5, y: 5, width: 20, height: 20 }, frameUrl: 'https://widget.example/box' } } }];
       }
@@ -385,6 +398,7 @@ test('Review #7: CDP resolveFrameOffset sums nested/duplicate-src iframe chain a
     },
   };
   let resolveViaCdp = true;
+  const boxModelCalls = [];
   mock.api.debugger.sendCommand = async (_t, method, params = {}) => {
     if (method === 'DOM.getDocument') {
       if (!resolveViaCdp) return { root: { nodeName: '#document', children: [] } };
@@ -418,8 +432,11 @@ test('Review #7: CDP resolveFrameOffset sums nested/duplicate-src iframe chain a
     }
     if (method === 'Page.getLayoutMetrics') return { cssVisualViewport: { pageX: 0, pageY: 50 } };
     if (method === 'DOM.getBoxModel') {
-      if (params.backendNodeId === 102) return { model: { content: [200, 150, 500, 150, 500, 450, 200, 450] } };
-      if (params.backendNodeId === 103) return { model: { content: [40, 30, 240, 30, 240, 230, 40, 230] } };
+      boxModelCalls.push(params.backendNodeId);
+      // As in real Chrome, quads are relative to the main-frame viewport: they already include
+      // every ancestor iframe's position and the page scroll (here scrolled by 50px).
+      if (params.backendNodeId === 102) return { model: { content: [200, 100, 500, 100, 500, 400, 200, 400] } };
+      if (params.backendNodeId === 103) return { model: { content: [240, 130, 440, 130, 440, 330, 240, 330] } };
     }
     return {};
   };
@@ -427,9 +444,11 @@ test('Review #7: CDP resolveFrameOffset sums nested/duplicate-src iframe chain a
   const rt = createExtensionRuntime({ chromeApi: mock.api });
   await rt.init();
   const clicked = await rt.dispatchCommand('computer', { tabId: 10, action: 'left_click', ref: 'f22_ref_1' });
-  // (200 + 40 - 0) + 10 = 250, (150 + 30 - 50) + 15 = 145
+  // Innermost owner iframe (103) content origin (240, 130) + in-frame point (10, 15); neither the
+  // outer iframe (102) nor the page scroll may be added again.
   assert.equal(clicked.x, 250);
   assert.equal(clicked.y, 145);
+  assert.deepEqual(boxModelCalls, [103]);
 
   // Unresolved iframe ref screenshot must throw instead of silently clipping at offset (0, 0)
   resolveViaCdp = false;

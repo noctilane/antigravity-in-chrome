@@ -1304,7 +1304,54 @@
       return { count: marks.length, marks };
     }
 
-    function getActionSnapshot() {
+    /**
+     * Scroll positions of the scrollable ancestors of the element under (x, y), innermost first.
+     * A wheel event scrolls the innermost scrollable box, which on app-shell pages is rarely the
+     * window, so window.scrollY alone cannot tell whether a scroll happened.
+     */
+    function getScrollersAt(x, y) {
+      const out = { containers: [], overFrame: false };
+      if (typeof x !== 'number' || typeof y !== 'number') return out;
+      const win = doc.defaultView || globalScope;
+      let el = deepElementFromPoint(x, y);
+      const hitTag = String(el?.tagName || '').toLowerCase();
+      if (hitTag === 'iframe' || hitTag === 'frame') out.overFrame = true;
+      let depth = 0;
+      while (el && el.nodeType === 1 && depth < 60 && out.containers.length < 6) {
+        depth++;
+        if (el !== doc.body && el !== doc.documentElement) {
+          const scrollHeight = Number(el.scrollHeight || 0);
+          const clientHeight = Number(el.clientHeight || 0);
+          const scrollWidth = Number(el.scrollWidth || 0);
+          const clientWidth = Number(el.clientWidth || 0);
+          if (scrollHeight > clientHeight + 1 || scrollWidth > clientWidth + 1) {
+            let style = null;
+            try {
+              style = win.getComputedStyle?.(el) || null;
+            } catch {
+              style = null;
+            }
+            const scrollableY = scrollHeight > clientHeight + 1 && /auto|scroll|overlay/.test(String(style?.overflowY || ''));
+            const scrollableX = scrollWidth > clientWidth + 1 && /auto|scroll|overlay/.test(String(style?.overflowX || ''));
+            if (scrollableY || scrollableX) {
+              out.containers.push({
+                element: describeElement(el),
+                scrollTop: Math.round(Number(el.scrollTop || 0)),
+                scrollLeft: Math.round(Number(el.scrollLeft || 0)),
+                maxScrollTop: Math.max(0, Math.round(scrollHeight - clientHeight)),
+                maxScrollLeft: Math.max(0, Math.round(scrollWidth - clientWidth)),
+                scrollableX,
+                scrollableY,
+              });
+            }
+          }
+        }
+        el = getParentElementOrHost(el);
+      }
+      return out;
+    }
+
+    function getActionSnapshot(params) {
       const win = doc.defaultView || globalScope;
       const de = doc.documentElement || {};
       const body = doc.body || {};
@@ -1342,6 +1389,7 @@
         atRight: scrollX >= maxScrollX - 1,
         dialogs,
         alerts,
+        ...(Array.isArray(params?.at) && params.at.length === 2 ? { at: getScrollersAt(Number(params.at[0]), Number(params.at[1])) } : {}),
       };
     }
 

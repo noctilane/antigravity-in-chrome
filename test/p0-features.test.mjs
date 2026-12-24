@@ -215,6 +215,10 @@ test('P0-2: read_page, find, form_input, and computer click pierce iframes with 
         if (fnName === 'readPage') {
           return [{ frameId: 12, result: { value: { title: 'Card Frame', url: 'https://pay.vendor.example/card', tree: '[ref_2] textbox "Card Number"' } } }];
         }
+        // Frame identity probe used by the iframe permission check
+        if (func.toString().includes('globalThis.origin')) {
+          return [{ frameId: 12, result: { href: 'https://pay.vendor.example/card', origin: 'https://pay.vendor.example' } }];
+        }
       }
       // Frame 0 offset probe
       const src = func.toString();
@@ -390,7 +394,7 @@ test('P0-4: downloads tracks lifecycle, waits, cancels, and copies safely inside
     assert.equal(waitRes.completed, true);
     assert.equal(waitRes.download.id, 7);
 
-    const dest = path.join(wsDir, 'sub', 'copied-report.csv');
+    const dest = path.join(wsDir, 'downloads', 'sub', 'copied-report.csv');
     const copyRes = JSON.parse(
       (await executeMcpTool(bridge, 'downloads', { action: 'copy_to_workspace', id: 7, outputPath: dest }, { getClientRoots }))[0].text,
     );
@@ -407,13 +411,17 @@ test('P0-4: downloads tracks lifecycle, waits, cancels, and copies safely inside
     const item8 = { id: 8, url: 'https://example.com/link.csv', filename: symlinkFile, state: 'complete', startTime: new Date().toISOString() };
     dlItems.set(8, item8);
     for (const fn of onCreated) fn(item8);
+    await new Promise((r) => setImmediate(r)); // download attribution is asynchronous
     await assert.rejects(
       () => executeMcpTool(bridge, 'downloads', { action: 'copy_to_workspace', id: 8 }, { getClientRoots }),
       /symlink/,
     );
 
     // Cancel active download
-    dlItems.set(9, { id: 9, url: 'https://example.com/big.zip', filename: '', state: 'in_progress', startTime: new Date().toISOString() });
+    const item9 = { id: 9, url: 'https://example.com/big.zip', filename: '', state: 'in_progress', startTime: new Date().toISOString() };
+    dlItems.set(9, item9);
+    for (const fn of onCreated) fn(item9);
+    await new Promise((r) => setImmediate(r));
     const cancelRes = JSON.parse(
       (await executeMcpTool(bridge, 'downloads', { action: 'cancel', id: 9 }, { getClientRoots }))[0].text,
     );
