@@ -957,7 +957,24 @@ export async function executeMcpTool(
   bridgeClient,
   name,
   args = {},
-  { getClientRoots, imageCache, planState, signal } = {},
+  { getClientRoots, imageCache, planState, sessionState, signal } = {},
+) {
+  const result = await executeMcpToolCore(bridgeClient, name, args, {
+    getClientRoots,
+    imageCache,
+    planState,
+    sessionState,
+    signal,
+  });
+  sessionState?.recordToolResult(name, args);
+  return result;
+}
+
+async function executeMcpToolCore(
+  bridgeClient,
+  name,
+  args = {},
+  { getClientRoots, imageCache, planState, sessionState, signal } = {},
 ) {
   if (signal?.aborted) {
     throw new Error('Request cancelled');
@@ -988,6 +1005,7 @@ export async function executeMcpTool(
           getClientRoots,
           imageCache,
           planState,
+          sessionState,
           signal,
         }),
     });

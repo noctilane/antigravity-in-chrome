@@ -3,6 +3,7 @@ import readline from 'node:readline';
 import { MCP_SERVER_INFO, SUPPORTED_MCP_VERSIONS } from '../shared/constants.mjs';
 import { ImageCache } from './image-cache.mjs';
 import { PlanState } from './plan-state.mjs';
+import { SessionStateTracker } from './session-markers.mjs';
 import { executeMcpTool, TOOL_DEFINITIONS } from './tools.mjs';
 
 const SERVER_INSTRUCTIONS = [
@@ -13,12 +14,13 @@ const SERVER_INSTRUCTIONS = [
 ].join('\n');
 
 export class McpServer {
-  constructor({ bridgeClient, input = process.stdin, output = process.stdout, imageCache, planState } = {}) {
+  constructor({ bridgeClient, input = process.stdin, output = process.stdout, imageCache, planState, sessionState } = {}) {
     this.bridgeClient = bridgeClient;
     this.input = input;
     this.output = output;
     this.imageCache = imageCache ?? new ImageCache();
     this.planState = planState ?? new PlanState();
+    this.sessionState = sessionState ?? new SessionStateTracker({ persist: Boolean(process.env.PLUGIN_DATA?.trim()) });
     this._rl = null;
     this._toolMap = new Map(TOOL_DEFINITIONS.map((t) => [t.name, t]));
     this._clientCapabilities = {};
@@ -173,6 +175,7 @@ export class McpServer {
             getClientRoots: () => this.getClientRoots(),
             imageCache: this.imageCache,
             planState: this.planState,
+            sessionState: this.sessionState,
             signal,
           });
           return { content, isError: false };
@@ -401,6 +404,7 @@ export class McpServer {
       this._rl = null;
     }
     this.imageCache?.clear();
+    this.sessionState?.clear();
     if (this.bridgeClient) {
       await this.bridgeClient.close();
     }

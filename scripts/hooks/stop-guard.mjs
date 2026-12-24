@@ -1,0 +1,95 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
+
+import { getDefaultSessionStatePath } from '../../src/mcp/session-markers.mjs';
+
+const STALE_MS = 6 * 60 * 60 * 1000;
+
+function readStdin(maxBytes = 256 * 1024) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let total = 0;
+    process.stdin.on('data', (chunk) => {
+      total += chunk.length;
+      if (total <= maxBytes) chunks.push(chunk);
+    });
+    process.stdin.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    process.stdin.on('error', () => resolve(''));
+  });
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code !== 'ESRCH';
+  }
+}
+
+export function runStopGuardHook(
+  input = {},
+  {
+    stateFilePath = process.env.AGY_CHROME_SESSION_STATE || getDefaultSessionStatePath(),
+    now = () => Date.now(),
+    checkPid = isPidAlive,
+  } = {},
+) {
+  if (!input || input.continuationActive === true) {
+    return {};
+  }
+  if (input.terminationReason && input.terminationReason !== 'NO_TOOL_CALL') {
+    return {};
+  }
+
+  let state;
+  try {
+    if (!fs.existsSync(stateFilePath)) return {};
+    state = JSON.parse(fs.readFileSync(stateFilePath, 'utf8'));
+  } catch {
+    return {};
+  }
+
+  if (state.pid !== undefined && !checkPid(state.pid)) {
+    return {};
+  }
+  if (state.updatedAt) {
+    const ageMs = now() - Date.parse(state.updatedAt);
+    if (!Number.isFinite(ageMs) || ageMs > STALE_MS) {
+      return {};
+    }
+  }
+
+  const pending = [];
+  if (Array.isArray(state.emulatedTabs) && state.emulatedTabs.length > 0) {
+    pending.push(`device emulation active on tab(s) ${state.emulatedTabs.join(', ')} (call emulate with reset: true)`);
+  }
+  if (Array.isArray(state.gifRecordingTabs) && state.gifRecordingTabs.length > 0) {
+    pending.push(`GIF recording active on tab(s) ${state.gifRecordingTabs.join(', ')} (call gif_creator stop_recording)`);
+  }
+  if (state.demoRecordingActive === true) {
+    pending.push('demo recording is still active (call demo_recorder stop)');
+  }
+
+  if (pending.length === 0) {
+    return {};
+  }
+
+  return {
+    decision: 'continue',
+    reason: `Antigravity in Chrome still has active browser state: ${pending.join('; ')}. Clean this up before finishing, or tell the user if you intentionally left it active.`,
+  };
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  const raw = await readStdin();
+  try {
+    const input = raw.trim() ? JSON.parse(raw) : {};
+    const out = runStopGuardHook(input);
+    process.stdout.write(JSON.stringify(out) + '\n');
+  } catch {
+    process.stdout.write('{}\n');
+  }
+}
