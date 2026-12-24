@@ -69,3 +69,25 @@ test('Every major-language README exists and cross-links cleanly', () => {
   }
 });
 
+test('GitHub Pages docs/data/i18n.js has complete 10-language UI keys and matches all MCP TOOL_DEFINITIONS', async () => {
+  const vm = await import('node:vm');
+  const { TOOL_DEFINITIONS } = await import('../src/mcp/tools.mjs');
+  const ROOT = path.join(EXT, '..');
+  const i18nSrc = fs.readFileSync(path.join(ROOT, 'docs', 'data', 'i18n.js'), 'utf8');
+  const sandbox = {};
+  vm.runInNewContext(i18nSrc, sandbox);
+  const { LANGUAGES, UI, TOOLS } = sandbox.AGY_I18N;
+
+  assert.equal(LANGUAGES.length, 10);
+  const enKeys = Object.keys(UI.en).sort();
+  for (const { code } of LANGUAGES) {
+    assert.ok(UI[code], `missing UI locale ${code}`);
+    assert.deepEqual(Object.keys(UI[code]).sort(), enKeys, `UI key mismatch for ${code}`);
+  }
+
+  const expectedTools = TOOL_DEFINITIONS.map((t) => t.name).sort();
+  const docsTools = Array.from(TOOLS, (t) => t.name).sort();
+  assert.deepEqual(docsTools, expectedTools);
+});
+
+

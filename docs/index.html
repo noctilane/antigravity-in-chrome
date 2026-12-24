@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Antigravity in Chrome — Browser Automation Bridge &amp; 34 MCP Tools</title>
+    <meta
+      name="description"
+      content="Connect Google Antigravity directly to your live Chromium browser with tab-group isolation, zero npm dependencies, and 34 MCP tools."
+    />
+    <meta property="og:title" content="Antigravity in Chrome" />
+    <meta
+      property="og:description"
+      content="Drive your real Chromium browser from Google Antigravity with tab-group isolation, zero npm dependencies, and 34 MCP tools."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://noctilane.github.io/antigravity-in-chrome/" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="#top">
+          <img src="./favicon.svg" alt="" width="28" height="28" />
+          <span>Antigravity in Chrome</span>
+        </a>
+
+        <nav class="nav-links" aria-label="Primary navigation">
+          <a href="#install" data-i18n="navInstall">Install</a>
+          <a href="#tools" data-i18n="navTools">Tools (34)</a>
+          <a href="#security" data-i18n="navSecurity">Security</a>
+          <a href="#config" data-i18n="navConfig">Config</a>
+        </nav>
+
+        <div class="header-controls">
+          <select id="lang-select" class="lang-select" aria-label="Language"></select>
+          <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle color theme"></button>
+          <a
+            id="header-github-link"
+            class="icon-btn"
+            href="https://github.com/noctilane/antigravity-in-chrome"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="GitHub repository"
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path
+                d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"
+              />
+            </svg>
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main id="top">
+      <section class="hero">
+        <div class="container hero-grid">
+          <div>
+            <p class="hero-kicker" data-i18n="heroKicker">Manifest V3 · Local IPC Bridge · 34 MCP Tools</p>
+            <h1 data-i18n="heroTitle">Drive your real Chromium browser from Antigravity.</h1>
+            <p class="hero-lead" data-i18n="heroLead">
+              Keep your everyday logins, SSO sessions, and cookies intact. Automation is strictly scoped to the blue Antigravity tab group and runs background tabs via CDP focus emulation without stealing your active window.
+            </p>
+            <div class="hero-actions">
+              <a id="cta-install" class="btn btn-primary" href="#install" data-i18n="ctaInstall">Quick Install</a>
+              <a
+                id="cta-github"
+                class="btn btn-secondary"
+                href="https://github.com/noctilane/antigravity-in-chrome"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-i18n="ctaGitHub"
+              >
+                View on GitHub
+              </a>
+            </div>
+            <div class="hero-meta">
+              <span data-i18n="metaZeroDeps">0 npm dependencies</span>
+              <span data-i18n="metaNode">Node.js 20+</span>
+              <span data-i18n="metaBrowsers">Chrome · Brave · Edge · Arc · Vivaldi · Opera</span>
+            </div>
+          </div>
+
+          <div class="preview-shell" aria-label="Interactive architecture and tool output preview">
+            <div class="browser-chrome">
+              <div class="window-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+              <div class="tab-strip">
+                <span class="tab-chip" data-i18n="tabPersonal">Personal Mail (isolated)</span>
+                <span class="tab-group-tag">Antigravity</span>
+                <span class="tab-chip managed" data-i18n="tabManaged1">Dashboard</span>
+                <span class="tab-chip managed" data-i18n="tabManaged2">Checkout</span>
+              </div>
+            </div>
+            <div class="preview-tabs" role="tablist">
+              <button id="preview-tab-flow" class="preview-tab-btn active" type="button" role="tab" data-preview="flow" data-i18n="previewTabFlow">
+                Bridge Flow
+              </button>
+              <button id="preview-tab-code" class="preview-tab-btn" type="button" role="tab" data-preview="code" data-i18n="previewTabCode">
+                Code Mode
+              </button>
+              <button id="preview-tab-scroll" class="preview-tab-btn" type="button" role="tab" data-preview="scroll" data-i18n="previewTabScroll">
+                Smart Wait &amp; Scroll
+              </button>
+            </div>
+            <div class="preview-body">
+              <pre id="preview-code"></pre>
+            </div>
+            <div class="preview-footer">
+              <span data-i18n="previewStatus">Connected · Native IPC · 0600 token</span>
+              <span>v0.2.0</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="install" class="section">
+        <div class="container">
+          <div class="section-header">
+            <h2 data-i18n="installTitle">Three-step setup</h2>
+            <p data-i18n="installSubtitle">No build step and no external packages. Works on macOS, Linux, and Windows.</p>
+          </div>
+          <div class="install-steps">
+            <article class="step-card">
+              <span class="step-num">STEP 01</span>
+              <h3 data-i18n="step1Title">Load the unpacked extension</h3>
+              <p data-i18n="step1Body">
+                Open chrome://extensions (or brave://extensions, edge://extensions), enable Developer mode, and load the extension/ folder. Extension ID is fixed.
+              </p>
+              <div class="cmd-box">
+                <code>chrome://extensions</code>
+                <button id="copy-step-1" class="copy-btn" type="button" data-copy="chrome://extensions" data-i18n="btnCopy">Copy</button>
+              </div>
+            </article>
+
+            <article class="step-card">
+              <span class="step-num">STEP 02</span>
+              <h3 data-i18n="step2Title">Register the native host</h3>
+              <p data-i18n="step2Body">
+                Installs per-browser Native Messaging manifests (and Windows HKCU registry entries) for all installed Chromium browsers.
+              </p>
+              <div class="cmd-box">
+                <code>npm run install:host</code>
+                <button id="copy-step-2" class="copy-btn" type="button" data-copy="npm run install:host" data-i18n="btnCopy">Copy</button>
+              </div>
+            </article>
+
+            <article class="step-card">
+              <span class="step-num">STEP 03</span>
+              <h3 data-i18n="step3Title">Link the Antigravity plugin</h3>
+              <p data-i18n="step3Body">
+                Links this repo into ~/.gemini/config/plugins/antigravity-in-chrome and activates the 34-tool MCP server and skill.
+              </p>
+              <div class="cmd-box">
+                <code>npm run install:plugin</code>
+                <button id="copy-step-3" class="copy-btn" type="button" data-copy="npm run install:plugin" data-i18n="btnCopy">Copy</button>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="tools" class="section">
+        <div class="container">
+          <div class="section-header">
+            <h2 data-i18n="toolsTitle">Interactive MCP Tool Explorer</h2>
+            <p data-i18n="toolsSubtitle">All 34 tools exposed by antigravity_in_chrome. Filter by category or press / to search.</p>
+          </div>
+
+          <div class="explorer-controls">
+            <div class="filter-bar" role="group" aria-label="Tool category filter">
+              <button id="cat-all" class="filter-btn active" type="button" data-cat="all" data-i18n="catAll">All (34)</button>
+              <button id="cat-tabs" class="filter-btn" type="button" data-cat="tabs" data-i18n="catTabs">Tabs &amp; Emulation</button>
+              <button id="cat-read" class="filter-btn" type="button" data-cat="read" data-i18n="catRead">Reading &amp; Wait</button>
+              <button id="cat-input" class="filter-btn" type="button" data-cat="input" data-i18n="catInput">Input &amp; Files</button>
+              <button id="cat-debug" class="filter-btn" type="button" data-cat="debug" data-i18n="catDebug">Debug &amp; Handoff</button>
+              <button id="cat-record" class="filter-btn" type="button" data-cat="record" data-i18n="catRecord">Recording &amp; Audit</button>
+            </div>
+            <div class="search-wrap">
+              <input
+                id="tool-search"
+                class="search-input"
+                type="search"
+                autocomplete="off"
+                data-i18n-placeholder="searchPlaceholder"
+                placeholder="Filter tools, parameters, or capabilities..."
+                aria-label="Filter tools"
+              />
+              <kbd class="search-kbd">/</kbd>
+            </div>
+          </div>
+
+          <div id="tools-grid" class="tools-grid"></div>
+        </div>
+      </section>
+
+      <section id="security" class="section">
+        <div class="container">
+          <div class="section-header">
+            <h2 data-i18n="securityTitle">Defense-in-depth security model</h2>
+            <p data-i18n="securitySubtitle">
+              Built for live authenticated profiles without exposing personal tabs, credentials, or arbitrary local files.
+            </p>
+          </div>
+          <div class="security-grid">
+            <article class="sec-item">
+              <h3 data-i18n="sec1Title">Tab-Group &amp; Iframe Isolation</h3>
+              <p data-i18n="sec1Body"></p>
+            </article>
+            <article class="sec-item">
+              <h3 data-i18n="sec2Title">Local IPC + Mutual HMAC Pairing</h3>
+              <p data-i18n="sec2Body"></p>
+            </article>
+            <article class="sec-item">
+              <h3 data-i18n="sec3Title">Confined Workspace File I/O</h3>
+              <p data-i18n="sec3Body"></p>
+            </article>
+            <article class="sec-item">
+              <h3 data-i18n="sec4Title">Isolated Code Mode Sandbox</h3>
+              <p data-i18n="sec4Body"></p>
+            </article>
+            <article class="sec-item">
+              <h3 data-i18n="sec5Title">Credential &amp; Network Redaction</h3>
+              <p data-i18n="sec5Body"></p>
+            </article>
+            <article class="sec-item">
+              <h3 data-i18n="sec6Title">Instant Emergency Stop &amp; Handoff</h3>
+              <p data-i18n="sec6Body"></p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="config" class="section">
+        <div class="container">
+          <div class="section-header">
+            <h2 data-i18n="configTitle">Runtime Settings &amp; Environment</h2>
+            <p data-i18n="configSubtitle">
+              Toggle humanized motion or audit timelines live via set_config, or configure bridge behavior via environment variables.
+            </p>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th data-i18n="colKey">Key / Variable</th>
+                  <th data-i18n="colValues">Default / Values</th>
+                  <th data-i18n="colPurpose">Purpose</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>humanize</code></td>
+                  <td><code>false</code> / <code>true</code></td>
+                  <td>Bezier cursor paths, target jitter, press dwell, momentum scroll ticks, natural typing cadence.</td>
+                </tr>
+                <tr>
+                  <td><code>humanize_speed</code></td>
+                  <td><code>fastest</code> | <code>fast</code> | <code>natural</code> | <code>relaxed</code></td>
+                  <td>Speed tier for humanized pointer motion and typing.</td>
+                </tr>
+                <tr>
+                  <td><code>audit_mode</code></td>
+                  <td><code>off</code> / <code>audit</code></td>
+                  <td>Record sanitized DOM snapshots, mutations, and actions per tab for <code>audit_replay</code>.</td>
+                </tr>
+                <tr>
+                  <td><code>AGY_CHROME_UPLOAD_ROOTS</code></td>
+                  <td>MCP workspace → cwd</td>
+                  <td>Allowed workspace folders for uploads, screenshots, GIF/PDF exports, and <code>downloads(copy_to_workspace)</code>.</td>
+                </tr>
+                <tr>
+                  <td><code>AGY_CHROME_PORT</code></td>
+                  <td><code>47321</code></td>
+                  <td>Loopback port for the paired WebSocket fallback.</td>
+                </tr>
+                <tr>
+                  <td><code>AGY_CHROME_AUTO_LAUNCH</code></td>
+                  <td><code>1</code> / <code>0</code></td>
+                  <td>Set to <code>0</code> to stop auto-launching Chromium when the extension is disconnected.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <span data-i18n="footerText">MIT License · Zero-dependency Node.js 20+ &amp; Chrome Manifest V3</span>
+        <div class="footer-links">
+          <a id="footer-readme-link" href="https://github.com/noctilane/antigravity-in-chrome/blob/main/README.md" target="_blank" rel="noopener noreferrer" data-i18n="footerReadme">README</a>
+          <a href="https://github.com/noctilane/antigravity-in-chrome/blob/main/skills/antigravity-in-chrome/references/tools-reference.md" target="_blank" rel="noopener noreferrer" data-i18n="footerToolsRef">Tools Reference</a>
+          <a href="https://github.com/noctilane/antigravity-in-chrome" target="_blank" rel="noopener noreferrer">GitHub</a>
+        </div>
+      </div>
+    </footer>
+
+    <script src="./data/i18n.js"></script>
+    <script src="./app.js"></script>
+  </body>
+</html>
