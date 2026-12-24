@@ -5,6 +5,16 @@ import { ImageCache } from './image-cache.mjs';
 import { PlanState } from './plan-state.mjs';
 import { SessionStateTracker } from './session-markers.mjs';
 import { executeMcpTool, TOOL_DEFINITIONS } from './tools.mjs';
+import {
+  MCP_APP_MIME,
+  augmentToolsForUi,
+  buildUiStructuredContent,
+  detectUiCapabilities,
+  executeUiOnlyTool,
+  getUiOnlyToolDefinitions,
+  listUiResources,
+  readUiResource,
+} from './ui-apps.mjs';
 
 const SERVER_INSTRUCTIONS = [
   'Antigravity in Chrome connects directly to the user\'s live Chrome browser session via the Antigravity Chrome Extension.',
@@ -24,6 +34,8 @@ export class McpServer {
     this._rl = null;
     this._toolMap = new Map(TOOL_DEFINITIONS.map((t) => [t.name, t]));
     this._clientCapabilities = {};
+    this._uiCapabilities = detectUiCapabilities({});
+    this._uiOnlyToolNames = new Set();
     this._nextOutgoingId = 1;
     this._outgoing = new Map();
     this._inFlight = new Map();
@@ -139,19 +151,29 @@ export class McpServer {
       case 'initialize': {
         const requested = params?.protocolVersion;
         this._clientCapabilities = params?.capabilities || {};
+        this._uiCapabilities = detectUiCapabilities(this._clientCapabilities);
+        this._uiOnlyToolNames = new Set(getUiOnlyToolDefinitions(this._uiCapabilities).map((t) => t.name));
         this._rootsCache = null;
         const protocolVersion = SUPPORTED_MCP_VERSIONS.includes(requested)
           ? requested
           : SUPPORTED_MCP_VERSIONS[0];
         // Pre-warm bridge hub in background so extension can attach immediately
         void this.bridgeClient.ensureHub().catch(() => {});
+        const capabilities = {
+          tools: { listChanged: false },
+          prompts: { listChanged: false },
+          resources: { subscribe: false, listChanged: false },
+        };
+        if (this._uiCapabilities.supportsMcpApps) {
+          capabilities.extensions = {
+            'io.modelcontextprotocol/ui': {
+              mimeTypes: [MCP_APP_MIME],
+            },
+          };
+        }
         return {
           protocolVersion,
-          capabilities: {
-            tools: { listChanged: false },
-            prompts: { listChanged: false },
-            resources: { subscribe: false, listChanged: false },
-          },
+          capabilities,
           serverInfo: MCP_SERVER_INFO,
           instructions: SERVER_INSTRUCTIONS,
         };
@@ -161,23 +183,40 @@ export class McpServer {
         return {};
 
       case 'tools/list':
-        return { tools: TOOL_DEFINITIONS };
+        return { tools: augmentToolsForUi(TOOL_DEFINITIONS, this._uiCapabilities) };
 
       case 'tools/call': {
         const toolName = params?.name;
-        if (!toolName || !this._toolMap.has(toolName)) {
+        const isUiOnly = Boolean(toolName && this._uiOnlyToolNames.has(toolName));
+        if (!toolName || (!this._toolMap.has(toolName) && !isUiOnly)) {
           const err = new Error(`Unknown tool: ${toolName}`);
           err.rpcCode = -32602;
           throw err;
         }
         try {
+          if (isUiOnly) {
+            const uiRes = await executeUiOnlyTool(toolName, params?.arguments || {}, {
+              bridgeClient: this.bridgeClient,
+              signal,
+            });
+            if (uiRes) return uiRes;
+          }
+
+          let rawResult;
           const content = await executeMcpTool(this.bridgeClient, toolName, params?.arguments || {}, {
             getClientRoots: () => this.getClientRoots(),
             imageCache: this.imageCache,
             planState: this.planState,
             sessionState: this.sessionState,
+            onRawResult: this._uiCapabilities.supportsMcpApps ? (raw) => { rawResult = raw; } : undefined,
             signal,
           });
+          if (this._uiCapabilities.supportsMcpApps && rawResult !== undefined) {
+            const structuredContent = buildUiStructuredContent(toolName, params?.arguments || {}, rawResult);
+            if (structuredContent !== undefined) {
+              return { content, structuredContent, isError: false };
+            }
+          }
           return { content, isError: false };
         } catch (toolErr) {
           if (signal?.aborted) throw toolErr;
@@ -224,12 +263,21 @@ export class McpServer {
           'Open tabs inside the isolated Antigravity tab group (never exposes ungrouped personal tabs).',
         mimeType: 'application/json',
       },
+      ...listUiResources(this._uiCapabilities),
     ];
   }
 
   async _readResource(uri, { signal } = {}) {
     if (typeof uri !== 'string' || !uri.trim()) {
       const err = new Error('resources/read requires a non-empty uri');
+      err.rpcCode = -32602;
+      throw err;
+    }
+
+    if (uri.startsWith('ui://')) {
+      const uiResource = readUiResource(uri, this._uiCapabilities);
+      if (uiResource) return uiResource;
+      const err = new Error(`Unknown resource: ${uri}`);
       err.rpcCode = -32602;
       throw err;
     }

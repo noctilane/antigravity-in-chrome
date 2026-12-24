@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Audit & Demo Replay</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --bg-subtle: #f8fafc;
+    --border: #e2e8f0;
+    --text: #0f172a;
+    --muted: #64748b;
+    --accent: #2563eb;
+  }
+  :root[data-theme="dark"] {
+    --bg: #111827;
+    --bg-subtle: #1f2937;
+    --border: #374151;
+    --text: #f3f4f6;
+    --muted: #9ca3af;
+    --accent: #3b82f6;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 10px 12px;
+    background: var(--bg);
+    color: var(--text);
+    font: 12px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  .head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  h1 { margin: 0; font-size: 13px; font-weight: 600; }
+  .meta { font-size: 11px; color: var(--muted); }
+  .scrubber {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-subtle);
+    margin-bottom: 10px;
+  }
+  input[type="range"] { flex: 1; }
+  button {
+    font: inherit;
+    padding: 4px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    cursor: pointer;
+  }
+  .frame-box {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px;
+    background: var(--bg-subtle);
+    margin-bottom: 10px;
+    text-align: center;
+  }
+  .frame-box img {
+    max-width: 100%;
+    max-height: 280px;
+    border-radius: 6px;
+    display: none;
+    margin: 0 auto;
+  }
+  .frame-box img.visible { display: block; }
+  .frame-caption { font-size: 11px; color: var(--muted); margin-top: 6px; }
+  .grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+  .panel {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    background: var(--bg-subtle);
+  }
+  .panel-title {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    margin-bottom: 6px;
+  }
+  ol, ul { margin: 0; padding-left: 18px; max-height: 180px; overflow: auto; }
+  li { margin-bottom: 4px; }
+</style>
+</head>
+<body>
+  <div class="head">
+    <h1 id="title">Audit / Demo Replay</h1>
+    <span id="meta" class="meta">Waiting for replay data...</span>
+  </div>
+
+  <div id="scrubberWrap" class="scrubber" style="display:none">
+    <button id="prevBtn" type="button">Prev</button>
+    <input id="frameRange" type="range" min="0" max="0" value="0" aria-label="Keyframe scrubber" />
+    <button id="nextBtn" type="button">Next</button>
+    <span id="frameCounter" class="meta">0 / 0</span>
+  </div>
+
+  <div id="frameBox" class="frame-box" style="display:none">
+    <img id="frameImg" alt="Recorded browser keyframe" />
+    <div id="frameCaption" class="frame-caption">Select a frame to load keyframe on demand.</div>
+  </div>
+
+  <div class="grid">
+    <div id="recipePanel" class="panel" style="display:none">
+      <div class="panel-title">Distilled Recipe</div>
+      <ol id="recipeList"></ol>
+    </div>
+    <div id="timelinePanel" class="panel" style="display:none">
+      <div class="panel-title">Timeline Events</div>
+      <ul id="timelineList"></ul>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const pending = new Map();
+  let nextId = 1;
+  let data = null;
+  let currentFrame = 0;
+
+  function post(msg) { window.parent.postMessage(msg, '*'); }
+  function request(method, params = {}) {
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+      post({ jsonrpc: '2.0', id, method, params });
+    });
+  }
+  function notify(method, params = {}) { post({ jsonrpc: '2.0', method, params }); }
+
+  function reportSize() {
+    const height = Math.min(760, Math.max(180, Math.ceil(document.documentElement.scrollHeight)));
+    notify('ui/notifications/size-changed', { width: document.documentElement.clientWidth || 560, height });
+  }
+
+  function applyHostContext(ctx) {
+    if (ctx?.theme === 'dark' || ctx?.theme === 'light') {
+      document.documentElement.dataset.theme = ctx.theme;
+    }
+  }
+
+  async function loadFrame(index) {
+    if (!data || !data.frameCount) return;
+    currentFrame = Math.max(0, Math.min(data.frameCount - 1, index));
+    document.getElementById('frameRange').value = String(currentFrame);
+    document.getElementById('frameCounter').textContent = `${currentFrame + 1} / ${data.frameCount}`;
+    const caption = document.getElementById('frameCaption');
+    const img = document.getElementById('frameImg');
+    caption.textContent = `Loading frame #${currentFrame + 1}...`;
+
+    try {
+      const res = await request('tools/call', {
+        name: '_ui_load_replay_frame',
+        arguments: {
+          source: data.source,
+          frameIndex: currentFrame,
+          ...(data.recordingId ? { recordingId: data.recordingId } : {}),
+        },
+      });
+      const sc = res?.structuredContent;
+      if (sc?.dataUrl && /^data:image\/(png|jpeg|webp);base64,/i.test(sc.dataUrl)) {
+        img.src = sc.dataUrl;
+        img.classList.add('visible');
+        caption.textContent = sc.caption || `Frame #${currentFrame + 1}`;
+      } else {
+        img.classList.remove('visible');
+        caption.textContent = sc?.error || 'No visual frame available at this index.';
+      }
+    } catch (err) {
+      img.classList.remove('visible');
+      caption.textContent = `Could not load frame: ${err.message || err}`;
+    }
+    reportSize();
+  }
+
+  function render() {
+    if (!data) return;
+    document.getElementById('title').textContent = data.title || (data.source === 'demo' ? 'Demo Replay' : 'Audit Replay');
+    document.getElementById('meta').textContent = data.summary || '';
+
+    const frameCount = Number(data.frameCount) || 0;
+    const scrubber = document.getElementById('scrubberWrap');
+    const frameBox = document.getElementById('frameBox');
+    if (frameCount > 0) {
+      scrubber.style.display = '';
+      frameBox.style.display = '';
+      const range = document.getElementById('frameRange');
+      range.max = String(frameCount - 1);
+      range.value = '0';
+      document.getElementById('frameCounter').textContent = `1 / ${frameCount}`;
+      void loadFrame(0);
+    } else {
+      scrubber.style.display = 'none';
+      frameBox.style.display = 'none';
+    }
+
+    const recipePanel = document.getElementById('recipePanel');
+    const recipeList = document.getElementById('recipeList');
+    recipeList.textContent = '';
+    if (Array.isArray(data.recipe) && data.recipe.length > 0) {
+      recipePanel.style.display = '';
+      for (const step of data.recipe) {
+        const li = document.createElement('li');
+        li.textContent = String(step);
+        recipeList.appendChild(li);
+      }
+    } else {
+      recipePanel.style.display = 'none';
+    }
+
+    const timelinePanel = document.getElementById('timelinePanel');
+    const timelineList = document.getElementById('timelineList');
+    timelineList.textContent = '';
+    if (Array.isArray(data.events) && data.events.length > 0) {
+      timelinePanel.style.display = '';
+      for (const ev of data.events) {
+        const li = document.createElement('li');
+        li.textContent = String(ev);
+        timelineList.appendChild(li);
+      }
+    } else {
+      timelinePanel.style.display = 'none';
+    }
+
+    reportSize();
+  }
+
+  document.getElementById('prevBtn').addEventListener('click', () => loadFrame(currentFrame - 1));
+  document.getElementById('nextBtn').addEventListener('click', () => loadFrame(currentFrame + 1));
+  document.getElementById('frameRange').addEventListener('change', (ev) => loadFrame(Number(ev.target.value)));
+
+  window.addEventListener('message', (event) => {
+    const msg = event.data;
+    if (!msg || msg.jsonrpc !== '2.0') return;
+    if (msg.id !== undefined && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) reject(new Error(msg.error.message || 'Host RPC error'));
+      else resolve(msg.result);
+      return;
+    }
+    if (msg.method === 'ui/notifications/host-context-changed') {
+      applyHostContext(msg.params);
+    } else if (msg.method === 'ui/notifications/tool-result') {
+      const sc = msg.params?.structuredContent;
+      if (sc && sc.view === 'audit-replay') {
+        data = sc;
+        render();
+      }
+    }
+  });
+
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(() => reportSize()).observe(document.body);
+  }
+
+  request('ui/initialize', {
+    protocolVersion: '2026-01-26',
+    appInfo: { name: 'antigravity-audit-replay', version: '0.2.0' },
+    appCapabilities: {},
+  })
+    .then((res) => {
+      applyHostContext(res?.hostContext);
+      notify('ui/notifications/initialized', {});
+      reportSize();
+    })
+    .catch(() => reportSize());
+})();
+</script>
+</body>
+</html>
