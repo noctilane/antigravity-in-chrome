@@ -699,6 +699,15 @@ export class BridgeHub extends EventEmitter {
         const entry = this._pending.get(id);
         this._pending.delete(id);
         entry.cleanup?.();
+        // The caller stops waiting here, so the extension must stop too: otherwise an approval
+        // card or a long wait stays live and can still run the action after the agent moved on.
+        try {
+          if (activeEntry.conn.readyState === 1) {
+            activeEntry.conn.send({ type: 'cancel', id });
+          }
+        } catch {
+          // ignore transport send error during timeout cancel
+        }
         reject(new Error(`Timed out waiting for Chrome extension response to "${method}" (${effectiveTimeout}ms)`));
       }, effectiveTimeout);
       if (this.unrefTimers) timer.unref();

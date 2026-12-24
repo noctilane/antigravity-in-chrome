@@ -66,30 +66,47 @@ export function isAutoApprovalRequired(method, params = {}) {
   return false;
 }
 
+const IPV6_HOST_RE = /^\[[0-9a-f:.]+\]$/;
+// Hosts that real URLs carry and browsers resolve: letters, digits, hyphen and underscore labels.
+const HOSTNAME_RE = /^[a-z0-9_](?:[a-z0-9._-]*[a-z0-9_])?$/;
+
+/**
+ * Normalises a domain typed by the user (or stored earlier) for the allow/block lists.
+ * Accepts bare hosts, `*.` prefixes, full URLs, ports, IPv6 literals and international names
+ * (converted to punycode exactly as the browser does). Returns '' for anything else.
+ */
 export function normalizeDomain(input) {
   if (typeof input !== 'string') return '';
   let raw = input.trim().toLowerCase();
-  if (!raw) return '';
-  if (raw.includes('://')) {
-    try {
-      raw = new URL(raw).hostname.toLowerCase();
-    } catch {
-      return '';
-    }
-  } else {
-    raw = raw.replace(/^\*\./, '').split(/[/?#]/)[0].replace(/:\d+$/, '');
+  if (!raw || /\s/.test(raw)) return '';
+  if (!raw.includes('://')) {
+    // A bare host is parsed the way the browser parses it, so "bücher.de" and "한국.kr" become
+    // the same punycode host a visited URL reports. Credentials are never part of a domain.
+    if (raw.includes('@')) return '';
+    raw = `http://${raw.replace(/^\*\./, '')}`;
   }
-  raw = raw.replace(/\.+$/, '');
-  if (!raw || raw.length > 253) return '';
-  if (!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(raw) || raw.includes('..')) {
+  let host;
+  try {
+    host = new URL(raw).hostname.toLowerCase();
+  } catch {
     return '';
   }
-  return raw;
+  host = host.replace(/\.+$/, '');
+  if (!host || host.length > 253) return '';
+  if (IPV6_HOST_RE.test(host)) return host;
+  if (!HOSTNAME_RE.test(host) || host.includes('..')) return '';
+  return host;
 }
 
+/**
+ * Host of a URL the browser actually loaded. Deliberately NOT validated against the stricter
+ * rules for typed input: a host this function rejected would compare as "no domain" and slip
+ * past the block list.
+ */
 function extractDomain(rawUrl) {
   try {
-    return normalizeDomain(new URL(rawUrl).hostname);
+    const host = new URL(rawUrl).hostname.toLowerCase().replace(/\.+$/, '');
+    return host.length <= 253 ? host : '';
   } catch {
     return '';
   }
@@ -191,7 +208,7 @@ export class PermissionController {
     return matchesBlockedDomain(domain, this.blockedDomains);
   }
 
-  async check({ method, params = {}, tabUrl = '', signal } = {}) {
+  async check({ method, params = {}, tabUrl = '', signal, preApproved = false } = {}) {
     if (signal?.aborted) {
       throw new Error(`Cancelled "${method}"`);
     }
@@ -220,6 +237,12 @@ export class PermissionController {
     }
 
     if (this.mode === 'auto' && !isAutoApprovalRequired(method, params)) {
+      return true;
+    }
+
+    // The caller already holds the user's approval for this exact action (restricted-page and
+    // blocked-domain checks above still apply).
+    if (preApproved) {
       return true;
     }
 
