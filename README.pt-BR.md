@@ -8,7 +8,7 @@ Permite que o Google Antigravity leia e controle o seu navegador Chromium real. 
 
 Opera diretamente no seu perfil diário do navegador, preservando sessões autenticadas e cookies. O agente só pode acessar guias dentro do grupo azul **Antigravity** e controla guias em segundo plano via emulação de foco CDP sem roubar sua guia ativa ou o foco da janela.
 
-> Status: `0.2.0`, lançamento inicial. Esquemas de ferramentas e formatos de saída ainda podem mudar.
+> Status: `0.3.0`, lançamento inicial. Esquemas de ferramentas e formatos de saída ainda podem mudar.
 
 ## Requisitos
 

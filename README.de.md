@@ -8,7 +8,7 @@ Ermöglicht Google Antigravity das Lesen und Steuern Ihres echten Chromium-Brows
 
 Läuft direkt in Ihrem alltäglichen Browserprofil, sodass bestehende Anmeldungen und Cookies erhalten bleiben. Der Agent darf nur Tabs in der blauen Tab-Gruppe **Antigravity** steuern und bedient Hintergrund-Tabs per CDP-Fokusemulation, ohne Ihren aktiven Tab oder den Fensterfokus zu stehlen.
 
-> Status: `0.2.0`, frühe Version. Tool-Schemas und Ausgabeformate können sich noch ändern.
+> Status: `0.3.0`, frühe Version. Tool-Schemas und Ausgabeformate können sich noch ändern.
 
 ## Voraussetzungen
 
