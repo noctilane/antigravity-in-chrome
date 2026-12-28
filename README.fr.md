@@ -8,7 +8,7 @@ Permet à Google Antigravity de lire et piloter votre vrai navigateur Chromium. 
 
 Il fonctionne directement dans votre profil habituel : vos sessions connectées et cookies restent actifs. L'agent ne peut accéder qu'aux onglets du groupe bleu **Antigravity** et pilote les onglets en arrière-plan via l'émulation de focus CDP sans voler votre onglet actif ni le focus de la fenêtre.
 
-> Statut : `0.2.0`, première version. Les schémas d'outils et formats de sortie peuvent encore évoluer.
+> Statut : `0.3.0`, première version. Les schémas d'outils et formats de sortie peuvent encore évoluer.
 
 ## Prérequis
 

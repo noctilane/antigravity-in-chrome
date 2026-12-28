@@ -1,6 +1,6 @@
 {
   "name": "antigravity-in-chrome",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Browser automation Chrome extension, local native/WebSocket bridge, 34-tool MCP server, and plugin skills for Google Antigravity.",
   "type": "module",
   "license": "MIT",

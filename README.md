@@ -8,7 +8,7 @@ Lets Google Antigravity — or any standard MCP agent (Claude Code, Cursor, Code
 
 It works inside your everyday browser profile, so your logins and cookies stay available. The agent can only touch tabs in the blue **Antigravity** tab group, and drives background tabs via CDP focus emulation without stealing your active tab or window focus.
 
-> Status: `0.2.0`, early release. Tool schemas and output formats may still change.
+> Status: `0.3.0`, early release. Tool schemas and output formats may still change.
 
 ## Requirements
 

@@ -8,7 +8,7 @@ Permite que Google Antigravity lea y controle tu navegador Chromium real. Se dis
 
 Funciona dentro de tu perfil habitual del navegador, por lo que tus sesiones activas y cookies siguen disponibles. El agente solo puede tocar pestañas dentro del grupo azul **Antigravity** y controla pestañas en segundo plano mediante emulación de foco CDP sin robarte la pestaña activa ni el foco de la ventana.
 
-> Estado: `0.2.0`, versión inicial. Los esquemas de herramientas y formatos de salida aún pueden cambiar.
+> Estado: `0.3.0`, versión inicial. Los esquemas de herramientas y formatos de salida aún pueden cambiar.
 
 ## Requisitos
 

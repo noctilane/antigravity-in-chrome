@@ -1,7 +1,7 @@
 {
   "name": "antigravity-in-chrome",
   "displayName": "Antigravity in Chrome",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Control and inspect your live Chromium browser with tab-group isolation, Shadow DOM/iframe refs, network redaction, MCP Apps views, and side-panel approvals.",
   "logo": "assets/logo.svg",
   "author": {

@@ -3024,7 +3024,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
         port.postMessage({
           type: 'hello',
           meta: {
-            extensionVersion: '0.2.0',
+            extensionVersion: '0.3.0',
             transport: 'native',
             ...(browserId ? { browserId } : {}),
             browserName: detectBrowserName(),
@@ -3090,7 +3090,7 @@ export function createExtensionRuntime({ chromeApi, wsFactory, timeouts = {}, im
             JSON.stringify({
               type: 'hello',
               meta: {
-                extensionVersion: '0.2.0',
+                extensionVersion: '0.3.0',
                 transport: 'ws',
                 ...(browserId ? { browserId } : {}),
                 browserName: detectBrowserName(),
